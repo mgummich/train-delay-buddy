@@ -99,5 +99,10 @@
     "workerDirectory": [
       "public"
     ]
+  },
+  "overrides": {
+    "workbox-build": {
+      "glob": "^15.0.10"
+    }
   }
 }
