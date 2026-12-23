@@ -45,7 +45,7 @@
     "vsOriginal": "als dein ursprünglicher Zug · Ankunft {{time}}",
     "vsSchedule": "Gegenüber Fahrplan: +{{minutes}} Min Verspätung",
     "jumpToNow": "Jetzt",
-    "jumpToNowLabel": "Zum aktuellen Halt springen",
+    "jumpToNowLabel": "Jetzt – zum aktuellen Halt springen",
     "timeline": "Timeline",
     "map": "Karte",
     "mapNote": "Schematische Übersicht zur Orientierung. Die **Timeline** bleibt der genaue Fahrplan mit Zeiten und Puffern.",

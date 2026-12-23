@@ -45,7 +45,6 @@ export const AlternativeCard = memo(function AlternativeCard({
             ? 'border-accent shadow-lift'
             : 'border-border-subtle'
       )}
-      aria-label={`${timeGainMin} Minuten früher, Ankunft ${formatTime(eta)}`}
     >
       {/* Time gain row */}
       <div className="flex items-end justify-between gap-2">
@@ -58,6 +57,7 @@ export const AlternativeCard = memo(function AlternativeCard({
           </span>
         </div>
         <svg
+          aria-hidden="true"
           className="text-text-faint flex-shrink-0"
           width="20"
           height="20"
