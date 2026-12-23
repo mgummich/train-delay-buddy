@@ -2,7 +2,7 @@
  * Vitest global test setup
  * Runs before every test file.
  */
-import '@testing-library/jest-dom'
+import '@testing-library/jest-dom/vitest'
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 
@@ -20,7 +20,7 @@ import { afterEach, beforeAll, afterAll, vi } from 'vitest'
 import { server } from './msw-server'
 
 // Start MSW service worker before all tests
-beforeAll(() => server.listen({ onUnhandledRequest: 'warn' }))
+beforeAll(() => server.listen({ onUnhandledFrame: 'warn' }))
 
 // Reset handlers + cleanup DOM after each test
 afterEach(() => {
