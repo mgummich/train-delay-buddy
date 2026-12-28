@@ -304,8 +304,8 @@ func connectDB(ctx context.Context, cfg config.Config) (*pgxpool.Pool, error) {
 	if err != nil {
 		return nil, err
 	}
-	pcfg.MaxConns = int32(cfg.DBMaxOpenConns)
-	pcfg.MinConns = int32(cfg.DBMinConns)
+	pcfg.MaxConns = cfg.DBMaxOpenConns
+	pcfg.MinConns = cfg.DBMinConns
 	db, err := pgxpool.NewWithConfig(ctx, pcfg)
 	if err != nil {
 		return nil, err
