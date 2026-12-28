@@ -34,7 +34,7 @@ updates:
       prefix: chore(deps)
     groups:
       react-ecosystem:
-        patterns: ["react*", "@types/react*"]
+        patterns: ["react*", "@types/react*", "i18next*"]
       tanstack:
         patterns: ["@tanstack/*"]
       vite-ecosystem:
@@ -122,3 +122,6 @@ updates:
     labels: [dependencies, ci]
     commit-message:
       prefix: chore(deps)
+    groups:
+      codeql:
+        patterns: ["github/codeql-action*"]
