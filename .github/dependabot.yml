@@ -43,6 +43,8 @@ updates:
         patterns: ["tailwindcss*", "@tailwindcss/*"]
       testing:
         patterns: ["vitest*", "@vitest/*", "msw*", "@testing-library/*"]
+      size-limit:
+        patterns: ["size-limit*", "@size-limit/*"]
 
   # E2E tests npm
   - package-ecosystem: npm
