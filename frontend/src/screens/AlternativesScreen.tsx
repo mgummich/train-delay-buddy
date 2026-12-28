@@ -3,15 +3,16 @@ import { useParams, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import { useJourneyFull } from '@/hooks/useJourneyFull'
-import { useJourneyAlternatives } from '@/hooks/useJourneyAlternatives'
+import { useJourneyAlternatives, triggerAndPollAlternatives } from '@/hooks/useJourneyAlternatives'
 import { queryKeys } from '@/lib/queryClient'
+import { saveFullJourney } from '@/lib/indexeddb'
 import { SubAppBar } from '@/components/SubAppBar'
 import { AlternativeCard } from '@/components/AlternativeCard'
 import { FilterRow } from '@/components/FilterRow'
 import { FilterSheet } from '@/components/FilterSheet'
 import { SkeletonCard } from '@/components/Skeleton'
 import { ErrorBanner } from '@/components/ErrorBanner'
-import { useInstallStore } from '@/store/installStore'
+import { useInstallStore, type JourneyFilters } from '@/store/installStore'
 import { useJourneyStore } from '@/store/journeyStore'
 import { formatTime } from '@/lib/datetime'
 import { apiClient } from '@/api/client'
@@ -34,6 +35,11 @@ function IconShield({ size = 30 }: { size?: number }) {
   )
 }
 
+function countTransitTransfers(legs: Array<{ isWalkingSegment?: boolean }>): number {
+  const transitCount = legs.filter((l) => !l.isWalkingSegment).length
+  return Math.max(0, transitCount - 1)
+}
+
 export function AlternativesScreen() {
   const { journeyId } = useParams<{ journeyId: string }>()
   const navigate = useNavigate()
@@ -42,41 +48,72 @@ export function AlternativesScreen() {
   const { setJourney } = useJourneyStore()
   const [filterOpen, setFilterOpen] = useState(false)
   const [isRecalculating, setIsRecalculating] = useState(false)
+  const [isAdopting, setIsAdopting] = useState(false)
+  const [adoptError, setAdoptError] = useState<string | null>(null)
   const [selectedAltId, setSelectedAltId] = useState<string | null>(null)
 
-  // Journey for header ETA reference
   const { data: journeyData } = useJourneyFull(journeyId!)
-  // Alternatives from dedicated endpoint (Journey schema has no alternatives field)
   const { data: altsData, isLoading, isError } = useJourneyAlternatives(journeyId!)
   const qc = useQueryClient()
 
-  const activeFilters = useMemo(
-    () => (filters.dbOnly ? [{ key: 'dbOnly', label: 'Nur DB' }] : []),
-    [filters.dbOnly]
-  )
+  const activeFilters = useMemo(() => {
+    const chips: Array<{ key: string; label: string }> = []
+    if (filters.dbOnly) chips.push({ key: 'dbOnly', label: 'Nur DB' })
+    if (filters.maxTransfers !== null) {
+      chips.push({ key: 'maxTransfers', label: `Max. ${filters.maxTransfers} Umst.` })
+    }
+    if (filters.safetyLevel !== 'normal') {
+      chips.push({
+        key: 'safetyLevel',
+        label: filters.safetyLevel === 'aggressive' ? 'Puffer: Aggressiv' : 'Puffer: Vorsichtig',
+      })
+    }
+    return chips
+  }, [filters.dbOnly, filters.maxTransfers, filters.safetyLevel])
 
   const handleSelectCard = useCallback((altJourneyId: string) => {
+    setAdoptError(null)
     setSelectedAltId((prev) => (prev === altJourneyId ? null : altJourneyId))
   }, [])
 
-  const handleConfirmRoute = useCallback(() => {
-    if (!selectedAltId) return
-    setJourney(selectedAltId, null)
-    void navigate(`/journey/${selectedAltId}/companion`)
-  }, [selectedAltId, navigate, setJourney])
+  const runRecalculate = useCallback(
+    async (nextFilters: JourneyFilters) => {
+      if (!journeyId) return
+      setIsRecalculating(true)
+      try {
+        await triggerAndPollAlternatives(journeyId, nextFilters, qc)
+      } catch {
+        // Leave existing alternatives visible on transient recompute errors
+      } finally {
+        setIsRecalculating(false)
+      }
+    },
+    [journeyId, qc]
+  )
 
-  async function handleRecalculate() {
-    if (!journeyId) return
-    setIsRecalculating(true)
+  const handleConfirmRoute = useCallback(async () => {
+    if (!selectedAltId || !journeyId || isAdopting) return
+    setIsAdopting(true)
+    setAdoptError(null)
     try {
-      await apiClient.POST('/journeys/{id}/alternatives', {
+      const { data, response } = await apiClient.POST('/journeys/{id}/adopt', {
         params: { path: { id: journeyId } },
+        body: { alternativeId: selectedAltId },
       })
-      await qc.invalidateQueries({ queryKey: queryKeys.journeyAlternatives(journeyId) })
+      if (response.ok && data) {
+        qc.setQueryData(queryKeys.journeyFull(data.journeyId), data)
+        void saveFullJourney(data.journeyId, data)
+        setJourney(data.journeyId, null)
+        void navigate(`/journey/${data.journeyId}/companion`)
+        return
+      }
+      setAdoptError(t('alternatives.adoptError'))
+    } catch {
+      setAdoptError(t('alternatives.adoptError'))
     } finally {
-      setIsRecalculating(false)
+      setIsAdopting(false)
     }
-  }
+  }, [selectedAltId, journeyId, isAdopting, qc, setJourney, navigate, t])
 
   const alternatives = altsData?.data ?? []
   const isEmpty = !isLoading && !isError && alternatives.length === 0
@@ -116,7 +153,13 @@ export function AlternativesScreen() {
             activeFilters={activeFilters}
             onOpenFilter={() => setFilterOpen(true)}
             onRemoveFilter={(key) => {
-              if (key === 'dbOnly') setFilters({ dbOnly: false })
+              let patch: Partial<JourneyFilters> = {}
+              if (key === 'dbOnly') patch = { dbOnly: false }
+              if (key === 'maxTransfers') patch = { maxTransfers: null }
+              if (key === 'safetyLevel') patch = { safetyLevel: 'normal' }
+              const nextFilters = { ...filters, ...patch }
+              setFilters(patch)
+              void runRecalculate(nextFilters)
             }}
           />
         )}
@@ -160,26 +203,17 @@ export function AlternativesScreen() {
             </div>
 
             <div className="bg-bg-card rounded-card shadow-card p-4 flex flex-col gap-3">
-              <div className="flex items-start gap-3">
-                <div className="flex-1">
-                  <p className="text-[15px] font-semibold text-text-primary">
-                    {t('alternatives.empty.notifyToggle')}
-                  </p>
-                  <p className="text-text-muted text-[13px] leading-[1.4] mt-[3px]">
-                    {t('alternatives.empty.notifySub')}
-                  </p>
-                </div>
-                {/* Toggle — display-only in V1, push notifications are V2 */}
+              {journeyId && (
                 <button
                   type="button"
-                  className="w-11 h-6 bg-accent rounded-full relative flex-shrink-0 opacity-70"
-                  disabled
-                  aria-label={t('alternatives.empty.notifyToggle')}
+                  onClick={() => void navigate(`/journey/${journeyId}/companion`)}
+                  className="w-full h-[50px] bg-accent text-accent-ink rounded-btn
+                    font-semibold text-[14.5px] flex items-center justify-center
+                    active:scale-[0.97] transition-transform duration-fast"
                 >
-                  <span className="absolute right-1 top-1 w-4 h-4 bg-accent-ink rounded-full" />
+                  {t('alternatives.monitorCurrentBtn')}
                 </button>
-              </div>
-              <hr className="border-border-subtle" />
+              )}
               <button
                 type="button"
                 onClick={() => setFilterOpen(true)}
@@ -211,10 +245,9 @@ export function AlternativesScreen() {
               <AlternativeCard
                 key={alt.journeyId}
                 journeyId={alt.journeyId}
-                // Alternative.summary contains the time gain, ETA, and buffer fields
                 timeGainMin={alt.summary.timeGainVsOriginalMinutes ?? 0}
                 eta={alt.summary.eta}
-                transfers={alt.legs.length}
+                transfers={countTransitTransfers(alt.legs)}
                 minBuffer={alt.summary.minTransferBufferMinutes ?? 0}
                 badges={[
                   ...(alt.summary.minTransferBufferMinutes != null &&
@@ -235,7 +268,7 @@ export function AlternativesScreen() {
         {!isLoading && !isEmpty && (
           <button
             type="button"
-            onClick={() => void handleRecalculate()}
+            onClick={() => void runRecalculate(filters)}
             disabled={isRecalculating}
             className="self-center h-9 px-5 rounded-badge border-[1.5px] border-border-strong
               text-text-muted text-[13.5px] font-medium flex items-center gap-2
@@ -261,13 +294,19 @@ export function AlternativesScreen() {
 
       {selectedAltId && (
         <div className="fixed bottom-0 left-0 right-0 p-4 safe-bottom bg-bg-app border-t border-border-subtle">
+          {adoptError && (
+            <p role="alert" className="text-warn text-[13px] text-center mb-2">
+              {adoptError}
+            </p>
+          )}
           <button
             type="button"
-            onClick={handleConfirmRoute}
+            disabled={isAdopting}
+            onClick={() => void handleConfirmRoute()}
             className="w-full h-[50px] bg-accent text-accent-ink rounded-btn font-semibold
-              text-[15px] active:scale-[0.97] transition-transform duration-fast"
+              text-[15px] active:scale-[0.97] transition-transform duration-fast disabled:opacity-50"
           >
-            {t('alternatives.selectRoute')}
+            {isAdopting ? '…' : t('alternatives.selectRoute')}
           </button>
         </div>
       )}
@@ -275,6 +314,7 @@ export function AlternativesScreen() {
       <FilterSheet
         open={filterOpen}
         onClose={() => setFilterOpen(false)}
+        onApply={(appliedFilters) => void runRecalculate(appliedFilters)}
         resultCount={alternatives.length}
       />
     </div>

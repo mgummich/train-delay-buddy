@@ -43,11 +43,23 @@ services:
           cpus: "0.5"
 
   hafas-proxy:
-    image: ghcr.io/public-transport/db-vendo-client:latest
+    image: ${HAFAS_IMAGE:-ghcr.io/public-transport/db-vendo-client:latest}
     platform: linux/amd64
     environment:
       - USER_AGENT=verspaetungs-begleiter/prod
       - DB_PROFILE=dbnav
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/locations?query=Berlin&results=1&stops=true&addresses=false&poi=false').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 8s
+      start_period: 15s
+      retries: 3
     restart: unless-stopped
     <<: *default-security
     logging: *default-logging

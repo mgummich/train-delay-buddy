@@ -41,10 +41,19 @@ describe('FilterSheet', () => {
     expect(dbToggle).not.toBeDisabled()
   })
 
-  it('Maximale Umstiege controls are disabled in V1', () => {
+  it('updates Maximale Umstiege, Puffer, and resets to defaults', () => {
     render(<FilterSheet open={true} onClose={vi.fn()} resultCount={3} />)
-    // Segmented buttons for 0/1/2/3/egal should be disabled
-    const buttons = screen.getAllByRole('button', { name: /^[0-9]$|^egal$/ })
-    buttons.forEach((b) => expect(b).toBeDisabled())
+    fireEvent.click(screen.getByRole('button', { name: '1' }))
+    expect(useInstallStore.getState().filters.maxTransfers).toBe(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Vorsichtig' }))
+    expect(useInstallStore.getState().filters.safetyLevel).toBe('cautious')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Zurücksetzen' }))
+    expect(useInstallStore.getState().filters).toEqual({
+      dbOnly: true,
+      maxTransfers: null,
+      safetyLevel: 'normal',
+    })
   })
 })

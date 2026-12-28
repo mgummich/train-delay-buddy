@@ -7,6 +7,7 @@ import { IconClock } from '@/components/icons/IconClock'
 
 interface SummaryHeaderProps {
   summary: JourneySummary
+  journeyId?: string
   tab: 'timeline' | 'karte'
   onTabChange: (tab: 'timeline' | 'karte') => void
 }
@@ -59,10 +60,19 @@ function Staleness({ dataFetchedAt }: { dataFetchedAt: string }) {
   )
 }
 
-export function SummaryHeader({ summary, tab, onTabChange }: SummaryHeaderProps) {
+export function SummaryHeader({ summary, journeyId, tab, onTabChange }: SummaryHeaderProps) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const isCritical = summary.status === 'critical' || summary.criticalTransfer
+  const hasTimeGain = summary.timeGainVsOriginalMinutes !== null
+
+  function handleViewAlternatives() {
+    if (journeyId) {
+      void navigate(`/journey/${journeyId}/alternatives`)
+    } else {
+      void navigate(-1)
+    }
+  }
 
   return (
     <div
@@ -78,15 +88,31 @@ export function SummaryHeader({ summary, tab, onTabChange }: SummaryHeaderProps)
         aria-label={`Voraussichtliche Ankunft ${formatTime(summary.eta)} Uhr`}
       >
         <div>
-          <div className="flex items-baseline gap-[9px]">
-            <span className="font-display font-bold text-[30px] text-accent tnum tracking-[-0.02em] whitespace-nowrap">
-              +{summary.timeGainVsOriginalMinutes ?? 0} Min
-            </span>
-            <span className="text-[15px] font-semibold text-text-primary">schneller</span>
-          </div>
-          <p className="text-text-muted text-[13.5px] mt-[2px]">
-            {t('companion.vsOriginal', { time: formatTime(summary.eta) })}
-          </p>
+          {hasTimeGain ? (
+            <>
+              <div className="flex items-baseline gap-[9px]">
+                <span className="font-display font-bold text-[30px] text-accent tnum tracking-[-0.02em] whitespace-nowrap">
+                  +{summary.timeGainVsOriginalMinutes} Min
+                </span>
+                <span className="text-[15px] font-semibold text-text-primary">schneller</span>
+              </div>
+              <p className="text-text-muted text-[13.5px] mt-[2px]">
+                {t('companion.vsOriginal', { time: formatTime(summary.eta) })}
+              </p>
+            </>
+          ) : (
+            <>
+              <div className="flex items-baseline gap-[9px]">
+                <span className="font-display font-bold text-[30px] text-accent tnum tracking-[-0.02em] whitespace-nowrap">
+                  {formatTime(summary.eta)}
+                </span>
+                <span className="text-[15px] font-semibold text-text-primary">Uhr</span>
+              </div>
+              <p className="text-text-muted text-[13.5px] mt-[2px]">
+                {t('companion.onOriginalRoute')}
+              </p>
+            </>
+          )}
           <time
             data-testid="eta"
             dateTime={summary.eta}
@@ -143,7 +169,7 @@ export function SummaryHeader({ summary, tab, onTabChange }: SummaryHeaderProps)
           <span>{t('companion.status.critical')}</span>
           <button
             type="button"
-            onClick={() => void navigate(-1)}
+            onClick={handleViewAlternatives}
             className="underline text-[13px] whitespace-nowrap ml-3"
           >
             Alternative ansehen →

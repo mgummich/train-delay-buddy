@@ -130,3 +130,54 @@ func TestSummaryChanged_NoChangeReturnsFalse(t *testing.T) {
 		t.Error("identical summaries should not trigger a state change")
 	}
 }
+
+func TestApplyTripUpdates_UpdatesDepartureAndPreservesBoardingPlatform(t *testing.T) {
+	dep, _ := time.Parse(time.RFC3339, "2026-06-10T14:00:00Z")
+	actualDep, _ := time.Parse(time.RFC3339, "2026-06-10T14:08:00Z")
+	arr, _ := time.Parse(time.RFC3339, "2026-06-10T17:00:00Z")
+	boardPlat := "4"
+	newBoardPlat := "5"
+	arrPlat := "12"
+
+	legs := []journey.Leg{
+		{
+			LegID:                "leg_02",
+			TripID:               "trip-conn",
+			DepartureTimePlanned: dep,
+			ArrivalTimePlanned:   arr,
+			PlatformActual:       &boardPlat,
+			Status:               journey.LegStatusPlanned,
+			Stops: []journey.Stop{
+				{StationID: "8000105", StationName: "Frankfurt Hbf", ArrivalTimePlanned: dep},
+				{StationID: "8011160", StationName: "Berlin Hbf", ArrivalTimePlanned: arr},
+			},
+		},
+	}
+
+	delaySecs := 480
+	updates := map[string]journey.TripUpdate{
+		"trip-conn": {
+			Stopovers: []journey.StopoverUpdate{
+				{StationID: "8000105", ActualDeparture: &actualDep, DepartureDelaySecs: &delaySecs, DeparturePlatform: &newBoardPlat},
+				{StationID: "8011160", ActualArrival: &arr, ArrivalDelaySecs: &delaySecs, ArrivalPlatform: &arrPlat},
+			},
+		},
+	}
+
+	updated, changed := journey.ApplyTripUpdates(legs, updates)
+	if !changed {
+		t.Fatal("expected legsChanged=true when departure/arrival platform changed")
+	}
+	if updated[0].DepartureTimeActual == nil || !updated[0].DepartureTimeActual.Equal(actualDep) {
+		t.Errorf("DepartureTimeActual = %v, want %v", updated[0].DepartureTimeActual, actualDep)
+	}
+	if updated[0].PlatformActual == nil || *updated[0].PlatformActual != "5" {
+		t.Errorf("PlatformActual (boarding) = %v, want 5 (not clobbered by arrival platform 12)", updated[0].PlatformActual)
+	}
+	if updated[0].ArrivalPlatformActual == nil || *updated[0].ArrivalPlatformActual != "12" {
+		t.Errorf("ArrivalPlatformActual = %v, want 12", updated[0].ArrivalPlatformActual)
+	}
+	if updated[0].Status != journey.LegStatusDelayed {
+		t.Errorf("planned leg with +8m delay should transition to delayed, got %q", updated[0].Status)
+	}
+}

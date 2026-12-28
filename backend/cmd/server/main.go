@@ -7,9 +7,12 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	_ "time/tzdata" // embed timezone data for Europe/Berlin
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
@@ -86,7 +89,7 @@ func main() {
 	}
 
 	installLimiter, ipLimiter := buildLimiters(serverCtx, rdb, cfg, logger)
-	go gcJob(serverCtx, db, logger)
+	go gcJob(serverCtx, db, cfg.JourneyTTLHours, logger)
 
 	router := api.NewRouter(api.Deps{
 		Health:             handlers.NewHealthHandler(db, rdb, cfg.HAFASBaseURL),
@@ -95,7 +98,7 @@ func main() {
 		Journeys:           handlers.NewJourneysHandler(store, engine, pollerManager, cfg.MaxActiveJourneys),
 		Summary:            handlers.NewSummaryHandler(store),
 		Legs:               handlers.NewLegsHandler(store),
-		Alternatives:       handlers.NewAlternativesHandler(store, engine, 4*cfg.HAFASRequestTimeout, serverCtx),
+		Alternatives:       handlers.NewAlternativesHandler(store, engine, 4*cfg.HAFASRequestTimeout, serverCtx).WithWorkerPool(pool),
 		Store:              store,
 		Logger:             logger,
 		CORSOrigins:        cfg.CORSAllowedOrigins,
@@ -138,45 +141,62 @@ func main() {
 	<-done
 }
 
-// buildFetchUpdatesFn returns a FetchTripUpdatesFn that calls HAFAS via the coalescer.
+// buildFetchUpdatesFn returns a FetchTripUpdatesFn that queries HAFAS concurrently via the coalescer.
 func buildFetchUpdatesFn(h *hafas.Client, c *hafas.Coalescer) journey.FetchTripUpdatesFn {
 	return func(ctx context.Context, legs []journey.Leg) map[string]journey.TripUpdate {
-		updates := make(map[string]journey.TripUpdate)
+		var tripIDs []string
 		seen := make(map[string]bool)
 		for _, leg := range legs {
 			if leg.TripID == "" || leg.IsWalkingSegment || seen[leg.TripID] {
 				continue
 			}
 			seen[leg.TripID] = true
-			tripID := leg.TripID
-
-			v, err := c.Do(tripID, func() (any, error) {
-				return h.GetTrip(ctx, tripID)
-			})
-			if err != nil || v == nil {
-				continue
-			}
-			hafasTrip := v.(*hafas.HAFASTrip)
-			update := journey.TripUpdate{}
-			for _, s := range hafasTrip.Stopovers {
-				su := journey.StopoverUpdate{StationID: s.Stop.ID}
-				if s.Arrival != nil {
-					su.ActualArrival = s.Arrival
-				}
-				if s.ArrivalDelay != nil {
-					su.ArrivalDelaySecs = s.ArrivalDelay
-				}
-				if s.ArrivalPlatform != nil {
-					su.ArrivalPlatform = s.ArrivalPlatform
-				}
-				if s.Cancelled {
-					b := true
-					su.Cancelled = &b
-				}
-				update.Stopovers = append(update.Stopovers, su)
-			}
-			updates[tripID] = update
+			tripIDs = append(tripIDs, leg.TripID)
 		}
+
+		var (
+			mu      sync.Mutex
+			updates = make(map[string]journey.TripUpdate, len(tripIDs))
+		)
+		g, gctx := errgroup.WithContext(ctx)
+		g.SetLimit(4)
+		for _, tripID := range tripIDs {
+			tripID := tripID
+			g.Go(func() error {
+				v, err := c.Do(tripID, func() (any, error) {
+					return h.GetTrip(gctx, tripID)
+				})
+				if err != nil || v == nil {
+					return nil
+				}
+				hafasTrip, ok := v.(*hafas.HAFASTrip)
+				if !ok || hafasTrip == nil {
+					return nil
+				}
+				update := journey.TripUpdate{Stopovers: make([]journey.StopoverUpdate, 0, len(hafasTrip.Stopovers))}
+				for _, s := range hafasTrip.Stopovers {
+					su := journey.StopoverUpdate{
+						StationID:          s.Stop.ID,
+						ActualArrival:      s.Arrival,
+						ArrivalDelaySecs:   s.ArrivalDelay,
+						ArrivalPlatform:    s.ArrivalPlatform,
+						ActualDeparture:    s.Departure,
+						DepartureDelaySecs: s.DepartureDelay,
+						DeparturePlatform:  s.DeparturePlatform,
+					}
+					if s.Cancelled {
+						b := true
+						su.Cancelled = &b
+					}
+					update.Stopovers = append(update.Stopovers, su)
+				}
+				mu.Lock()
+				updates[tripID] = update
+				mu.Unlock()
+				return nil
+			})
+		}
+		_ = g.Wait()
 		return updates
 	}
 }
@@ -191,6 +211,7 @@ func buildRecomputeAltsFn(e routing.Engine) journey.RecomputeAlternativesFn {
 			DepartureAfter: time.Now(),
 			Filters:        j.Filters,
 			InstallID:      j.InstallID,
+			AllowRecovery:  j.Summary.Status == journey.StatusFailed,
 		})
 		if err != nil {
 			return nil
@@ -226,8 +247,11 @@ func bootRecovery(ctx context.Context, store *journey.RedisPostgresStore, pm *jo
 	return nil
 }
 
-// gcJob deletes terminated or stale journeys every 30 minutes.
-func gcJob(ctx context.Context, db *pgxpool.Pool, logger *slog.Logger) {
+// gcJob deletes terminated or stale journeys every 30 minutes using the configured TTL.
+func gcJob(ctx context.Context, db *pgxpool.Pool, ttlHours int, logger *slog.Logger) {
+	if ttlHours <= 0 {
+		ttlHours = 6
+	}
 	ticker := time.NewTicker(30 * time.Minute)
 	defer ticker.Stop()
 	for {
@@ -238,11 +262,11 @@ func gcJob(ctx context.Context, db *pgxpool.Pool, logger *slog.Logger) {
 			res, err := db.Exec(ctx, `
 				WITH to_delete AS (
 					SELECT id FROM journeys
-					WHERE (terminated_at IS NOT NULL OR created_at < now() - interval '6 hours')
+					WHERE (terminated_at IS NOT NULL OR created_at < now() - $1 * interval '1 hour')
 					FOR UPDATE SKIP LOCKED
 				)
 				DELETE FROM journeys WHERE id IN (SELECT id FROM to_delete)
-			`)
+			`, ttlHours)
 			if err != nil {
 				logger.Warn("GC job error", "error", err)
 				continue

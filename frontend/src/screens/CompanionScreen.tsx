@@ -16,8 +16,157 @@ import { apiClient, isDeleteNotFound } from '@/api/client'
 import { formatTime } from '@/lib/datetime'
 import { clearJourney } from '@/lib/indexeddb'
 import { journeySummarySchema, safeParse, type JourneySummary } from '@/api/validation'
+import type { components } from '@/api/types.gen'
 
 const RAIL_WIDTH = 44 // px — left column for timeline nodes + rail
+
+type ApiLeg = components['schemas']['Leg']
+type ApiStop = components['schemas']['Stop']
+
+interface TimelineEntry {
+  stop: ApiStop
+  /** Leg carrying the passenger forward from this stop to the next stop (undefined on final destination). */
+  departingLeg: ApiLeg | undefined
+  /** Transfer details when this stop is an inter-leg transfer station. */
+  transfer:
+    | {
+        bufferMinutes: number
+        nextTrain: string
+        nextPlatform: string
+      }
+    | undefined
+}
+
+/**
+ * Associates each stop in the journey with the actual Leg departing from it and
+ * surfaces TransferBlock metadata at leg boundaries — fixing flat stops[i] ↔ legs[i] mismatch.
+ */
+function buildTimelineEntries(stops: ApiStop[], legs: ApiLeg[]): TimelineEntry[] {
+  if (stops.length === 0) return []
+
+  // When legs include nested stop lists (live backend responses), build exact segment ownership.
+  const hasNestedStops = legs.some((l) => (l.stops?.length ?? 0) >= 2)
+  if (hasNestedStops) {
+    const entries: TimelineEntry[] = []
+    legs.forEach((leg, legIdx) => {
+      const legStops = leg.stops ?? []
+      legStops.forEach((s, sIdx) => {
+        const isLastOfLeg = sIdx === legStops.length - 1
+        const nextLeg = legIdx + 1 < legs.length ? legs[legIdx + 1] : undefined
+        const mergedWithPrev =
+          entries.length > 0 && entries[entries.length - 1]!.stop.stationId === s.stationId
+
+        if (mergedWithPrev) {
+          // Update the transfer boundary stop's departing leg to the connecting service.
+          const prev = entries[entries.length - 1]!
+          prev.departingLeg = isLastOfLeg ? nextLeg : leg
+          return
+        }
+
+        let transfer: TimelineEntry['transfer']
+        if (isLastOfLeg && nextLeg) {
+          const buf =
+            s.transferBufferMinutes ??
+            computeBufferMinutes(
+              leg.arrivalTimeActual ?? leg.arrivalTimePlanned,
+              nextLeg.departureTimeActual ?? nextLeg.departureTimePlanned
+            )
+          if (buf !== null) {
+            transfer = {
+              bufferMinutes: buf,
+              nextTrain: nextLeg.lineName,
+              nextPlatform: nextLeg.platformActual ?? nextLeg.platformPlanned ?? '?',
+            }
+          }
+        }
+
+        entries.push({
+          stop: s,
+          departingLeg: isLastOfLeg ? nextLeg : leg,
+          transfer,
+        })
+      })
+    })
+    if (entries.length > 0) {
+      entries[entries.length - 1]!.departingLeg = undefined
+      return entries
+    }
+  }
+
+  // Fallback for flat journey.stops fixtures (e.g. unit tests where leg.stops is omitted):
+  // map every segment to its covering leg by timestamp or single-leg default.
+  return stops.map((stop, idx) => {
+    const isDest = idx === stops.length - 1
+    const departingLeg = isDest
+      ? undefined
+      : (legs[Math.min(idx, Math.max(legs.length - 1, 0))] ?? legs[0])
+    const nextLeg = idx + 1 < legs.length ? legs[idx + 1] : undefined
+    const transfer =
+      stop.transferBufferMinutes !== null &&
+      stop.transferBufferMinutes !== undefined &&
+      (nextLeg ?? departingLeg)
+        ? {
+            bufferMinutes: stop.transferBufferMinutes,
+            nextTrain: (nextLeg ?? departingLeg)!.lineName,
+            nextPlatform:
+              (nextLeg ?? departingLeg)!.platformActual ??
+              (nextLeg ?? departingLeg)!.platformPlanned ??
+              '?',
+          }
+        : undefined
+    return { stop, departingLeg, transfer }
+  })
+}
+
+function computeBufferMinutes(arrIso: string, depIso: string): number | null {
+  const arr = Date.parse(arrIso)
+  const dep = Date.parse(depIso)
+  if (Number.isNaN(arr) || Number.isNaN(dep)) return null
+  return Math.round((dep - arr) / 60_000)
+}
+
+/**
+ * Projects WGS84 coordinates into the 0–100% MapView box (north-up, aspect-adjusted),
+ * falling back to a clean schematic diagonal when HAFAS coordinates are absent.
+ */
+function projectMapCoordinates(stops: ApiStop[]): Array<{ x: number; y: number }> {
+  const withCoords = stops.filter(
+    (s) =>
+      typeof s.latitude === 'number' &&
+      typeof s.longitude === 'number' &&
+      Number.isFinite(s.latitude) &&
+      Number.isFinite(s.longitude)
+  )
+
+  if (withCoords.length >= 2 && withCoords.length === stops.length) {
+    const lats = stops.map((s) => s.latitude!)
+    const lons = stops.map((s) => s.longitude!)
+    const minLat = Math.min(...lats)
+    const maxLat = Math.max(...lats)
+    const minLon = Math.min(...lons)
+    const maxLon = Math.max(...lons)
+    const meanLatRad = (((minLat + maxLat) / 2) * Math.PI) / 180
+    const cosLat = Math.max(0.4, Math.cos(meanLatRad))
+
+    const dLat = Math.max(maxLat - minLat, 0.02)
+    const dLonScaled = Math.max((maxLon - minLon) * cosLat, 0.02)
+    const span = Math.max(dLat, dLonScaled)
+
+    return stops.map((s) => {
+      const normX = ((s.longitude! - minLon) * cosLat) / span - dLonScaled / (2 * span) + 0.5
+      const normY = (s.latitude! - minLat) / span - dLat / (2 * span) + 0.5
+      return {
+        x: Math.min(86, Math.max(14, 14 + normX * 72)),
+        y: Math.min(86, Math.max(15, 86 - normY * 71)),
+      }
+    })
+  }
+
+  return stops.map((_, i) => ({
+    x: 14 + (i / Math.max(stops.length - 1, 1)) * 72,
+    y: 86 - (i / Math.max(stops.length - 1, 1)) * 71,
+  }))
+}
 
 function PlatformBadge({ platform }: { platform: string }) {
   return (
@@ -88,14 +237,10 @@ export function CompanionScreen() {
   const { data: liveSummary } = useJourney(journeyId!)
 
   useEffect(() => {
-    // Only navigate away on initial load failure; background refetch failures keep cached data.
+    // Only navigate away when neither live fetch nor IndexedDB hydration holds the journey.
     if (journeyError && !journey) void navigate('/')
   }, [journeyError, journey, navigate])
 
-  // The fallback comes from GET /journeys/{id}, not the polled summary endpoint,
-  // so it has NOT been through useJourney's safeParse. Its generated type is also
-  // looser — several fields the Zod schema requires are optional in the OpenAPI
-  // spec — so this is a real narrowing, not a duplicate of the fetch-side call.
   const rawSummary = journey?.summary
   const fallbackSummary = useMemo(
     () => (rawSummary ? safeParse(journeySummarySchema, rawSummary) : undefined),
@@ -103,8 +248,12 @@ export function CompanionScreen() {
   )
   const summary: JourneySummary | undefined = liveSummary ?? fallbackSummary
 
-  const stops = useMemo(() => journey?.stops ?? [], [journey?.stops])
   const legs = useMemo(() => journey?.legs ?? [], [journey?.legs])
+  const timelineEntries = useMemo(
+    () => buildTimelineEntries(journey?.stops ?? [], legs),
+    [journey?.stops, legs]
+  )
+  const stops = useMemo(() => timelineEntries.map((e) => e.stop), [timelineEntries])
 
   const handleFinish = useCallback(async () => {
     try {
@@ -127,33 +276,34 @@ export function CompanionScreen() {
     currentNodeRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }, [])
 
+  const nextStep = summary?.nextStep
   const currentStopIndex = useMemo(() => {
-    if (!summary?.nextStep) return 1
-    const { type, stationId } = summary.nextStep
+    if (stops.length === 0) return 0
+    if (!nextStep) return Math.min(1, stops.length - 1)
+    const { type, stationId } = nextStep
     const idx = stops.findIndex((s) => s.stationId === stationId)
-    if (idx < 0) return 1
+    if (idx < 0) return Math.min(1, stops.length - 1)
     return type === 'transfer' ? idx : Math.max(0, idx - 1)
-  }, [summary?.nextStep, stops])
+  }, [nextStep, stops])
 
-  const mapStations = useMemo(
-    () =>
-      stops.map((s, i) => ({
-        x: 14 + (i / Math.max(stops.length - 1, 1)) * 72,
-        y: 86 - (i / Math.max(stops.length - 1, 1)) * 71,
-        label: s.stationName,
-        ...(s.arrivalTimeActual ? { sub: formatTime(s.arrivalTimeActual) } : {}),
-        variant:
-          i === 0
-            ? ('dot' as const)
-            : i === stops.length - 1
-              ? ('dest' as const)
-              : i === currentStopIndex
-                ? ('current' as const)
-                : ('accent' as const),
-        side: i % 2 === 0 ? ('right' as const) : ('left' as const),
-      })),
-    [stops, currentStopIndex]
-  )
+  const mapStations = useMemo(() => {
+    const projected = projectMapCoordinates(stops)
+    return stops.map((s, i) => ({
+      x: projected[i]!.x,
+      y: projected[i]!.y,
+      label: s.stationName,
+      ...(s.arrivalTimeActual ? { sub: formatTime(s.arrivalTimeActual) } : {}),
+      variant:
+        i === 0
+          ? ('dot' as const)
+          : i === stops.length - 1
+            ? ('dest' as const)
+            : i === currentStopIndex
+              ? ('current' as const)
+              : ('accent' as const),
+      side: i % 2 === 0 ? ('right' as const) : ('left' as const),
+    }))
+  }, [stops, currentStopIndex])
 
   return (
     <div data-testid="companion-screen" className="min-h-screen bg-bg-app">
@@ -164,7 +314,14 @@ export function CompanionScreen() {
       )}
       <SubAppBar eyebrow={t('companion.eyebrow')} />
 
-      {summary && <SummaryHeader summary={summary} tab={tab} onTabChange={setTab} />}
+      {summary && (
+        <SummaryHeader
+          summary={summary}
+          {...(journeyId ? { journeyId } : {})}
+          tab={tab}
+          onTabChange={setTab}
+        />
+      )}
 
       {tab === 'karte' && <MapView stations={mapStations} traveledTo={currentStopIndex} />}
 
@@ -173,12 +330,12 @@ export function CompanionScreen() {
           data-testid="timeline"
           role="list"
           aria-label="Reisestationen"
-          className="px-4 pt-[6px] pb-[70px]"
+          className="px-4 pt-[6px] pb-[90px]"
         >
-          {stops.map((stop, i) => {
+          {timelineEntries.map(({ stop, departingLeg, transfer }, i) => {
             const isCurrent = i === currentStopIndex
             const isPast = i < currentStopIndex
-            const isDest = i === stops.length - 1
+            const isDest = i === timelineEntries.length - 1
             const kind: NodeKind = isDest
               ? 'dest'
               : isCurrent
@@ -186,7 +343,6 @@ export function CompanionScreen() {
                 : isPast
                   ? 'past'
                   : 'future'
-            const leg = legs[i]
 
             return (
               <div key={`${stop.stationId}-${i}`} role="listitem">
@@ -214,7 +370,7 @@ export function CompanionScreen() {
                     <div className="absolute top-[11px] left-1/2 -translate-x-1/2">
                       <Node kind={kind} />
                     </div>
-                    {i < stops.length - 1 && (
+                    {!isDest && (
                       <div
                         className="absolute left-1/2 -translate-x-1/2 top-1/2 bottom-0"
                         style={{
@@ -237,35 +393,38 @@ export function CompanionScreen() {
                       real={
                         stop.arrivalTimeActual
                           ? formatTime(stop.arrivalTimeActual)
-                          : stop.departureTimePlanned
-                            ? formatTime(stop.departureTimePlanned)
-                            : '–'
+                          : stop.departureTimeActual
+                            ? formatTime(stop.departureTimeActual)
+                            : stop.departureTimePlanned
+                              ? formatTime(stop.departureTimePlanned)
+                              : formatTime(stop.arrivalTimePlanned)
                       }
                       delay={stop.delayMinutes}
-                      {...(stop.arrivalTimePlanned
+                      {...(stop.arrivalTimeActual && stop.arrivalTimePlanned
                         ? { planTime: formatTime(stop.arrivalTimePlanned) }
                         : {})}
                       {...((stop.platformActual ?? stop.platformPlanned)
                         ? { platform: (stop.platformActual ?? stop.platformPlanned)! }
                         : {})}
                     />
-                    {stop.transferBufferMinutes !== null &&
-                      stop.transferBufferMinutes !== undefined &&
-                      leg && (
-                        <TransferBlock
-                          bufferMinutes={stop.transferBufferMinutes}
-                          nextTrain={leg.lineName}
-                          nextPlatform={leg.platformPlanned ?? '?'}
-                          critical={stop.transferBufferMinutes < 5}
-                        />
-                      )}
+                    {transfer && (
+                      <TransferBlock
+                        bufferMinutes={transfer.bufferMinutes}
+                        nextTrain={transfer.nextTrain}
+                        nextPlatform={transfer.nextPlatform}
+                        critical={transfer.bufferMinutes < 5}
+                      />
+                    )}
                   </div>
                 </div>
 
-                {/* Leg block between stops */}
-                {leg && i < stops.length - 1 && (
+                {/* Leg connector & vehicle block between stops */}
+                {!isDest && (
                   <div className="flex gap-[14px]">
-                    <div className="flex-shrink-0 relative" style={{ width: RAIL_WIDTH }}>
+                    <div
+                      className="flex-shrink-0 relative min-h-[28px]"
+                      style={{ width: RAIL_WIDTH }}
+                    >
                       {isCurrent ? (
                         <>
                           <div
@@ -301,18 +460,20 @@ export function CompanionScreen() {
                         <div
                           className="absolute left-1/2 -translate-x-1/2 inset-y-0"
                           style={{
-                            width: 2.5,
-                            background: 'var(--border-strong)',
+                            width: isPast ? 3 : 2.5,
+                            background: isPast ? 'var(--accent)' : 'var(--border-strong)',
                             borderRadius: 2,
                           }}
                         />
                       )}
                     </div>
-                    <LegBlock
-                      line={leg.lineName}
-                      current={isCurrent}
-                      delayMin={leg.delayMinutes ?? 0}
-                    />
+                    {departingLeg && (
+                      <LegBlock
+                        line={departingLeg.lineName}
+                        current={isCurrent}
+                        delayMin={departingLeg.delayMinutes ?? 0}
+                      />
+                    )}
                   </div>
                 )}
               </div>

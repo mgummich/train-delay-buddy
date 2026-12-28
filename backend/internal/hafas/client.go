@@ -165,6 +165,9 @@ func (c *Client) SearchTripByLineName(ctx context.Context, lineName, date string
 	}
 
 	v, err, _ := c.sf.Do(cacheKey, func() (any, error) {
+		if direct, ok := c.trySearchTripDirect(ctx, normalized, date); ok {
+			return direct, nil
+		}
 		return c.findTripByNameAtHubs(ctx, normalized, date)
 	})
 	if err != nil {
@@ -199,6 +202,22 @@ func (c *Client) findTripByNameAtHubs(ctx context.Context, normalizedLineName, d
 	// transitions (23h/25h wall-clock days); Add(24h) would over/undershoot.
 	endOfDay := startOfDay.AddDate(0, 0, 1)
 
+	// When searching today's timetable, anchor 3 hours before current Berlin time
+	// so afternoon/evening trains resolve in 1–2 pages instead of scanning from 00:00.
+	// Wrap around to [startOfDay, anchor) only if the primary window yields no match.
+	type timeRange struct{ from, to time.Time }
+	ranges := []timeRange{{from: startOfDay, to: endOfDay}}
+	nowBerlin := time.Now().In(BerlinLoc)
+	if nowBerlin.Format("2006-01-02") == date {
+		anchor := nowBerlin.Add(-3 * time.Hour)
+		if anchor.After(startOfDay) && anchor.Before(endOfDay) {
+			ranges = []timeRange{
+				{from: anchor, to: endOfDay},
+				{from: startOfDay, to: anchor},
+			}
+		}
+	}
+
 	searchCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -218,60 +237,62 @@ func (c *Client) findTripByNameAtHubs(ctx context.Context, normalizedLineName, d
 	for _, hubID := range germanyHubs {
 		hubID := hubID
 		g.Go(func() error {
-			windowStart := startOfDay
 			hubHadSuccess := false
 			windows := 0
-			for windowStart.Before(endOfDay) && windows < maxHubWindows {
-				windows++
-				if gctx.Err() != nil {
-					return nil
-				}
-				deps, fetchErr := c.fetchDepartures(gctx, hubID, windowStart, 120, 100)
-				if fetchErr != nil {
-					if errors.Is(fetchErr, context.Canceled) {
+			for _, rng := range ranges {
+				windowStart := rng.from
+				for windowStart.Before(rng.to) && windows < maxHubWindows {
+					windows++
+					if gctx.Err() != nil {
 						return nil
 					}
-					if !hubHadSuccess {
-						mu.Lock()
-						failedHubs[hubID] = fetchErr
-						mu.Unlock()
-					}
-					return nil
-				}
-				hubHadSuccess = true
-				mu.Lock()
-				delete(failedHubs, hubID)
-				mu.Unlock()
-				if len(deps) == 0 {
-					return nil
-				}
-
-				for i := range deps {
-					d := &deps[i]
-					if d.Line != nil && TrainNumberMatches(d.Line.Name, normalizedLineName) {
-						select {
-						case hits <- hit{tripID: d.TripId}:
-							cancel()
-						default:
+					deps, fetchErr := c.fetchDepartures(gctx, hubID, windowStart, 120, 100)
+					if fetchErr != nil {
+						if errors.Is(fetchErr, context.Canceled) {
+							return nil
+						}
+						if !hubHadSuccess {
+							mu.Lock()
+							failedHubs[hubID] = fetchErr
+							mu.Unlock()
 						}
 						return nil
 					}
-				}
+					hubHadSuccess = true
+					mu.Lock()
+					delete(failedHubs, hubID)
+					mu.Unlock()
+					if len(deps) == 0 {
+						break
+					}
 
-				var latest time.Time
-				for _, d := range deps {
-					t := d.PlannedWhen
-					if t == nil {
-						t = d.When
+					for i := range deps {
+						d := &deps[i]
+						if d.Line != nil && TrainNumberMatches(d.Line.Name, normalizedLineName) {
+							select {
+							case hits <- hit{tripID: d.TripId}:
+								cancel()
+							default:
+							}
+							return nil
+						}
 					}
-					if t != nil && t.After(latest) {
-						latest = *t
+
+					var latest time.Time
+					for _, d := range deps {
+						t := d.PlannedWhen
+						if t == nil {
+							t = d.When
+						}
+						if t != nil && t.After(latest) {
+							latest = *t
+						}
 					}
+					if latest.IsZero() || !latest.After(windowStart) {
+						break
+					}
+					windowStart = latest.Add(time.Minute)
 				}
-				if latest.IsZero() || !latest.After(windowStart) {
-					return nil
-				}
-				windowStart = latest.Add(time.Minute)
 			}
 			return nil
 		})
@@ -307,6 +328,49 @@ func (c *Client) findTripByNameAtHubs(ctx context.Context, normalizedLineName, d
 		return nil, err
 	}
 	return &resp.Trip, nil
+}
+
+// trySearchTripDirect queries GET /trips?query=<lineName> directly when supported
+// by the HAFAS sidecar profile, avoiding multi-page hub scans. Falls back silently
+// on 404/501/error so hub scanning remains the universal fallback.
+func (c *Client) trySearchTripDirect(ctx context.Context, normalizedLineName, date string) (*HAFASTrip, bool) {
+	startOfDay, err := time.ParseInLocation("2006-01-02", date, BerlinLoc)
+	if err != nil {
+		return nil, false
+	}
+	endOfDay := startOfDay.AddDate(0, 0, 1)
+
+	params := url.Values{
+		"query":     {normalizedLineName},
+		"fromWhen":  {startOfDay.UTC().Format(time.RFC3339)},
+		"untilWhen": {endOfDay.UTC().Format(time.RFC3339)},
+		"stopovers": {"true"},
+	}
+	var resp HAFASTripsResponse
+	if err := c.get(ctx, "/trips", params, &resp); err != nil || len(resp.Trips) == 0 {
+		return nil, false
+	}
+	candidates := FilterTripsByDate(resp.Trips, date)
+	if len(candidates) == 0 {
+		candidates = resp.Trips
+	}
+	for i := range candidates {
+		t := &candidates[i]
+		if TrainNumberMatches(t.Line.Name, normalizedLineName) {
+			if len(t.Stopovers) > 0 {
+				return t, true
+			}
+			if t.ID != "" {
+				var full struct {
+					Trip HAFASTrip `json:"trip"`
+				}
+				if err := c.get(ctx, "/trips/"+url.PathEscape(t.ID), url.Values{"stopovers": {"true"}, "polyline": {"false"}}, &full); err == nil {
+					return &full.Trip, true
+				}
+			}
+		}
+	}
+	return nil, false
 }
 
 // fetchDepartures fetches the departure board at stopID without going through the

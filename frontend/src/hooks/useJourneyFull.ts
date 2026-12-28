@@ -1,5 +1,6 @@
 import { useQuery, type UseQueryOptions } from '@tanstack/react-query'
 import { apiClient, apiError } from '@/api/client'
+import { saveFullJourney } from '@/lib/indexeddb'
 import { queryKeys } from '@/lib/queryClient'
 
 type JourneyFullData = Awaited<ReturnType<typeof fetchJourneyFull>>
@@ -11,6 +12,7 @@ async function fetchJourneyFull(journeyId: string) {
   // Gate on response.ok, not on `error` — a non-JSON upstream failure leaves
   // `error` undefined and would otherwise resolve the query with undefined data.
   if (!response.ok) throw apiError(response, error)
+  void saveFullJourney(journeyId, data!)
   return data!
 }
 

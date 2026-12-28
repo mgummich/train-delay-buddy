@@ -108,4 +108,40 @@ describe('CompanionScreen', () => {
     )
     await waitFor(() => expect(screen.getByText('Möglicherweise veraltet')).toBeTruthy())
   })
+
+  it('maps multi-leg nested stops to their respective legs and renders transfer block', async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const s1 = buildStop({ stationId: '8002549', stationName: 'Hamburg Hbf' })
+    const s2 = buildStop({ stationId: '8002553', stationName: 'Hamburg-Harburg' })
+    const s3 = buildStop({
+      stationId: '8000152',
+      stationName: 'Hannover Hbf',
+      transferBufferMinutes: 7,
+    })
+    const s4 = buildStop({ stationId: '8011160', stationName: 'Berlin Hbf' })
+
+    qc.setQueryData(['journey', 'full', DEFAULT_JOURNEY_ID], {
+      journeyId: DEFAULT_JOURNEY_ID,
+      summary: DEFAULT_SUMMARY,
+      legs: [
+        buildLeg({ lineName: 'ICE 101', stops: [s1, s2, s3] }),
+        buildLeg({ lineName: 'ICE 855', platformActual: '9', stops: [s3, s4] }),
+      ],
+      stops: [s1, s2, s3, s4],
+    })
+
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={[`/journey/${DEFAULT_JOURNEY_ID}/companion`]}>
+          <Routes>
+            <Route path="/journey/:journeyId/companion" element={<CompanionScreen />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+
+    await waitFor(() => expect(screen.getAllByText('ICE 101').length).toBe(2))
+    expect(screen.getAllByText('ICE 855').length).toBe(1)
+    expect(screen.getByText(/Umstieg · Puffer 7 Min/)).toBeTruthy()
+  })
 })

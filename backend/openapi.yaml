@@ -103,6 +103,8 @@ paths:
                 $ref: '#/components/schemas/CreateJourneyResponse'
         "400":
           $ref: '#/components/responses/MalformedRequest'
+        "404":
+          $ref: '#/components/responses/TrainNotFound'
         "409":
           $ref: '#/components/responses/IdempotencyConflict'
         "422":
@@ -312,11 +314,20 @@ paths:
       operationId: triggerAlternativeComputation
       summary: Trigger fresh alternative recomputation
       description: |
-        Triggers a new HAFAS call + BFS routing pass. Returns 202 immediately.
-        Client polls GET /alternatives for results.
+        Triggers a new HAFAS call + BFS routing pass. Optionally updates journey filters first.
+        Returns 202 immediately. Client polls GET /alternatives for results.
       tags: [Journeys]
       parameters:
         - $ref: '#/components/parameters/InstallId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                filters:
+                  $ref: '#/components/schemas/JourneyFilters'
       responses:
         "202":
           description: Computation triggered
@@ -335,12 +346,65 @@ paths:
                   pollPath:
                     type: string
                     example: "/v1/journeys/jrn_01j2k3m4n5/alternatives"
+        "400":
+          $ref: '#/components/responses/MalformedRequest'
         "404":
           $ref: '#/components/responses/JourneyNotFound'
         "429":
           $ref: '#/components/responses/TooManyRequests'
         "503":
           $ref: '#/components/responses/ServiceUnavailable'
+
+  /journeys/{id}/adopt:
+    parameters:
+      - $ref: '#/components/parameters/JourneyId'
+    post:
+      operationId: adoptAlternative
+      summary: Adopt a candidate alternative as the actively monitored journey
+      description: |
+        Persists the chosen alternative under its journeyId, starts live polling for it,
+        terminates the superseded journey, and returns the newly active full journey.
+      tags: [Journeys]
+      parameters:
+        - $ref: '#/components/parameters/InstallId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdoptAlternativeRequest'
+      responses:
+        "201":
+          description: Alternative adopted and monitoring started
+          headers:
+            Location:
+              schema:
+                type: string
+              description: "/v1/journeys/{adoptedId}"
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Journey'
+        "400":
+          $ref: '#/components/responses/MalformedRequest'
+        "404":
+          $ref: '#/components/responses/JourneyNotFound'
+        "422":
+          $ref: '#/components/responses/ValidationError'
+        "429":
+          $ref: '#/components/responses/TooManyRequests'
+        "503":
+          $ref: '#/components/responses/ServiceUnavailable'
+        "500":
+          $ref: '#/components/responses/InternalError'
 
   /trains/{number}:
     get:
@@ -773,12 +837,20 @@ components:
           type: [string, 'null']
         platformActual:
           type: [string, 'null']
+        arrivalPlatformPlanned:
+          type: [string, 'null']
+        arrivalPlatformActual:
+          type: [string, 'null']
         status:
           type: string
           enum: [planned, running, delayed, cancelled]
         isWalkingSegment:
           type: boolean
           default: false
+        stops:
+          type: array
+          items:
+            $ref: '#/components/schemas/Stop'
 
     Stop:
       type: object
@@ -811,6 +883,19 @@ components:
         transferBufferMinutes:
           type: [integer, 'null']
           description: "Buffer at this stop if a transfer occurs here."
+        latitude:
+          type: [number, 'null']
+        longitude:
+          type: [number, 'null']
+
+    AdoptAlternativeRequest:
+      type: object
+      required: [alternativeId]
+      properties:
+        alternativeId:
+          type: string
+          pattern: '^jrn_[0-9a-z]{12,26}$'
+          description: "Journey ID of one of the journey's current candidate alternatives."
 
     Alternative:
       type: object

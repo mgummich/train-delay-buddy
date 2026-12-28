@@ -146,3 +146,96 @@ func TestBFS_DBOnlyFilterExcludesNonDB(t *testing.T) {
 		t.Errorf("Flixtrain should be filtered out; got %d alternatives", len(result.Alternatives))
 	}
 }
+
+func TestBFS_MidJourney_DiscardsPastOriginAndFindsUpcomingStopTransfer(t *testing.T) {
+	tOrigin, _ := time.Parse(time.RFC3339, "2026-06-10T08:00:00Z")
+	tPastAlt, _ := time.Parse(time.RFC3339, "2026-06-10T08:30:00Z")
+	tNow, _ := time.Parse(time.RFC3339, "2026-06-10T10:00:00Z")
+	tHubArr, _ := time.Parse(time.RFC3339, "2026-06-10T10:30:00Z")
+	tHubDep, _ := time.Parse(time.RFC3339, "2026-06-10T10:45:00Z")
+	tOrigDestArr, _ := time.Parse(time.RFC3339, "2026-06-10T13:30:00Z") // delayed ETA
+	tFastDestArr, _ := time.Parse(time.RFC3339, "2026-06-10T12:45:00Z") // 45m faster
+
+	dbOp := &hafas.HAFASOperator{Name: "DB Fernverkehr AG"}
+	trip := hafas.HAFASTrip{
+		ID:     "trip-ice-123",
+		Line:   hafas.HAFASLine{Name: "ICE 123", Operator: dbOp},
+		Origin: hafas.HAFASPlace{ID: "8002549", Name: "Hamburg Hbf"},
+		Stopovers: []hafas.HAFASStopover{
+			{Stop: hafas.HAFASPlace{ID: "8002549", Name: "Hamburg Hbf"}, PlannedDeparture: &tOrigin},
+			{Stop: hafas.HAFASPlace{ID: "8000152", Name: "Hannover Hbf"}, PlannedArrival: &tHubArr},
+			{Stop: hafas.HAFASPlace{ID: "8000261", Name: "München Hbf"}, PlannedArrival: &tOrigDestArr},
+		},
+	}
+
+	engine := newBFSEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/departures"):
+			json.NewEncoder(w).Encode(hafas.HAFASDeparturesResponse{
+				Departures: []hafas.HAFASDeparture{{TripId: "trip-ice-123", Line: &hafas.HAFASLine{Name: "ICE 123"}}},
+			})
+		case strings.HasPrefix(r.URL.Path, "/trips/"):
+			json.NewEncoder(w).Encode(struct {
+				Trip hafas.HAFASTrip `json:"trip"`
+			}{Trip: trip})
+		case r.URL.Path == "/journeys":
+			from := r.URL.Query().Get("from")
+			if from == "8002549" {
+				// Origin search returns original ICE 123 + an 08:30 train that already left 90m ago.
+				json.NewEncoder(w).Encode(hafas.HAFASJourneysResponse{Journeys: []hafas.HAFASJourney{
+					{Legs: []hafas.HAFASLeg{{
+						Origin:           hafas.HAFASPlace{ID: "8002549", Name: "Hamburg Hbf"},
+						Destination:      hafas.HAFASPlace{ID: "8000261", Name: "München Hbf"},
+						PlannedDeparture: &tOrigin, PlannedArrival: &tOrigDestArr,
+						Line:      &hafas.HAFASLine{Name: "ICE 123", Operator: dbOp},
+						Stopovers: trip.Stopovers,
+					}}},
+					{Legs: []hafas.HAFASLeg{{
+						Origin:           hafas.HAFASPlace{ID: "8002549", Name: "Hamburg Hbf"},
+						Destination:      hafas.HAFASPlace{ID: "8000261", Name: "München Hbf"},
+						PlannedDeparture: &tPastAlt, PlannedArrival: &tFastDestArr,
+						Line: &hafas.HAFASLine{Name: "ICE 999", Operator: dbOp},
+					}}},
+				}})
+				return
+			}
+			if from == "8000152" {
+				// Mid-journey onward search from Hannover Hbf finds ICE 555 arriving 45m earlier.
+				json.NewEncoder(w).Encode(hafas.HAFASJourneysResponse{Journeys: []hafas.HAFASJourney{
+					{Legs: []hafas.HAFASLeg{{
+						Origin:           hafas.HAFASPlace{ID: "8000152", Name: "Hannover Hbf"},
+						Destination:      hafas.HAFASPlace{ID: "8000261", Name: "München Hbf"},
+						PlannedDeparture: &tHubDep, PlannedArrival: &tFastDestArr,
+						Line: &hafas.HAFASLine{Name: "ICE 555", Operator: dbOp},
+						Stopovers: []hafas.HAFASStopover{
+							{Stop: hafas.HAFASPlace{ID: "8000152", Name: "Hannover Hbf"}, PlannedDeparture: &tHubDep},
+							{Stop: hafas.HAFASPlace{ID: "8000261", Name: "München Hbf"}, PlannedArrival: &tFastDestArr},
+						},
+					}}},
+				}})
+				return
+			}
+			json.NewEncoder(w).Encode(hafas.HAFASJourneysResponse{})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	result, err := engine.Route(context.Background(), routing.RoutingRequest{
+		TrainNumber:    "ICE 123",
+		ToStationID:    "8000261",
+		DepartureAfter: tNow,
+		Filters:        journey.Filters{DBOnly: true, SafetyLevel: journey.SafetyLevelNormal},
+		InstallID:      "test",
+	})
+	if err != nil {
+		t.Fatalf("Route error: %v", err)
+	}
+	if len(result.Alternatives) != 1 {
+		t.Fatalf("expected 1 boardable mid-journey alternative (past 08:30 ICE 999 excluded), got %d", len(result.Alternatives))
+	}
+	alt := result.Alternatives[0]
+	if len(alt.Legs) != 2 || alt.Legs[0].VehicleNumber != "ICE 123" || alt.Legs[1].VehicleNumber != "ICE 555" {
+		t.Errorf("expected stitched [ICE 123 -> ICE 555] legs, got %+v", alt.Legs)
+	}
+}

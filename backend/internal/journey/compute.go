@@ -39,13 +39,59 @@ func ComputeSummary(legs []Leg, destination StationRef, filters Filters, origina
 		ETA:                       eta,
 		TimeGainVsOriginalMinutes: timeGain,
 		MinTransferBufferMinutes:  minBuf,
-		Status:                    computeStatus(legs, criticalTransfer),
+		Status:                    computeStatus(legs, minBuf, criticalTransfer),
 		CriticalTransfer:          criticalTransfer,
 		DataConfidence:            computeDataConfidence(legs),
 		NextStep:                  computeNextStep(legs, now, destination.ID),
 		DataFetchedAt:             now,
 		LastUpdatedAt:             now,
 	}
+}
+
+// CollectStopsFromLegs builds a deduplicated stop sequence across legs and stamps
+// TransferBufferMinutes onto each transfer station so timeline UIs can render transfer blocks.
+func CollectStopsFromLegs(legs []Leg) []Stop {
+	var stops []Stop
+	for i, leg := range legs {
+		var transferBuf *int
+		if i+1 < len(legs) {
+			currArr := nilCoalesceTime(leg.ArrivalTimeActual, &leg.ArrivalTimePlanned)
+			nextDep := nilCoalesceTime(legs[i+1].DepartureTimeActual, &legs[i+1].DepartureTimePlanned)
+			if currArr != nil && nextDep != nil {
+				b := int(nextDep.Sub(*currArr).Minutes())
+				transferBuf = &b
+			}
+		}
+		for sIdx, s := range leg.Stops {
+			stopCopy := s
+			if sIdx == len(leg.Stops)-1 && transferBuf != nil {
+				stopCopy.TransferBufferMinutes = transferBuf
+			}
+			if len(stops) > 0 && stops[len(stops)-1].StationID == stopCopy.StationID {
+				// Merge departure details from the onward leg onto the transfer stop.
+				prev := &stops[len(stops)-1]
+				if prev.TransferBufferMinutes == nil && stopCopy.TransferBufferMinutes != nil {
+					prev.TransferBufferMinutes = stopCopy.TransferBufferMinutes
+				}
+				if stopCopy.DepartureTimePlanned != nil {
+					prev.DepartureTimePlanned = stopCopy.DepartureTimePlanned
+				}
+				if stopCopy.DepartureTimeActual != nil {
+					prev.DepartureTimeActual = stopCopy.DepartureTimeActual
+				}
+				if prev.Latitude == nil && stopCopy.Latitude != nil {
+					prev.Latitude = stopCopy.Latitude
+					prev.Longitude = stopCopy.Longitude
+				}
+				continue
+			}
+			stops = append(stops, stopCopy)
+		}
+	}
+	if stops == nil {
+		return []Stop{}
+	}
+	return stops
 }
 
 func computeMinTransferBuffer(legs []Leg) *int {
@@ -66,7 +112,7 @@ func computeMinTransferBuffer(legs []Leg) *int {
 	return minBuf
 }
 
-func computeStatus(legs []Leg, criticalTransfer bool) Status {
+func computeStatus(legs []Leg, minBuf *int, criticalTransfer bool) Status {
 	hasDelayed := false
 	for _, leg := range legs {
 		if leg.Status == LegStatusCancelled {
@@ -75,6 +121,10 @@ func computeStatus(legs []Leg, criticalTransfer bool) Status {
 		if leg.Status == LegStatusDelayed {
 			hasDelayed = true
 		}
+	}
+	// A negative transfer buffer means the connecting service departed before arrival.
+	if minBuf != nil && *minBuf < 0 {
+		return StatusFailed
 	}
 	if criticalTransfer || hasDelayed {
 		return StatusCritical
@@ -123,6 +173,10 @@ func computeNextStep(legs []Leg, now time.Time, destinationID string) *NextStep 
 					transferStationID = last.StationID
 				}
 				tn := next.VehicleNumber
+				plat := next.PlatformActual
+				if plat == nil {
+					plat = next.PlatformPlanned
+				}
 				return &NextStep{
 					Type:          NextStepTransfer,
 					StationName:   transferStation,
@@ -130,7 +184,7 @@ func computeNextStep(legs []Leg, now time.Time, destinationID string) *NextStep 
 					TrainNumber:   &tn,
 					DepartureTime: nextDep,
 					BufferMinutes: &buf,
-					Platform:      next.PlatformActual,
+					Platform:      plat,
 				}
 			}
 			dest := ""

@@ -48,7 +48,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not(.light) {
     --bg-app: #111827;
     --bg-card: #1f2933;
     --bg-subtle: #19212e;
@@ -68,6 +68,27 @@
     --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 16px rgba(0, 0, 0, 0.32);
     --shadow-lift: 0 2px 4px rgba(0, 0, 0, 0.34), 0 12px 28px rgba(0, 0, 0, 0.36);
   }
+}
+
+:root.dark {
+  --bg-app: #111827;
+  --bg-card: #1f2933;
+  --bg-subtle: #19212e;
+  --text-primary: #e5e7eb;
+  --text-muted: #9ca3af;
+  --text-faint: #6b7280;
+  --accent: #34d399;
+  --accent-hover: #2bbe85;
+  --accent-active: #25a874;
+  --accent-soft: #15302b;
+  --accent-ink: #06241c;
+  --warn: #f97316;
+  --warn-soft: #3a2415;
+  --warn-strong: #f87171;
+  --border-subtle: #2b3543;
+  --border-strong: #3a4658;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 4px 16px rgba(0, 0, 0, 0.32);
+  --shadow-lift: 0 2px 4px rgba(0, 0, 0, 0.34), 0 12px 28px rgba(0, 0, 0, 0.36);
 }
 
 /* ── Animations ──────────────────────────────────────────────────── */
