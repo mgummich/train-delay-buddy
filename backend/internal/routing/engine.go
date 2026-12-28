@@ -2,10 +2,14 @@ package routing
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/verspaetungsbegleiter/backend/internal/journey"
 )
+
+// ErrTrainNotFound indicates the requested train number could not be matched on the route.
+var ErrTrainNotFound = errors.New("routing: train not found on route")
 
 // RoutingRequest carries all inputs for a routing computation.
 type RoutingRequest struct {
@@ -16,6 +20,8 @@ type RoutingRequest struct {
 	DepartureAfter time.Time
 	Filters        journey.Filters
 	InstallID      string
+	IAmOnThisTrain *bool // nil or true = passenger is aboard; false = not yet boarded
+	AllowRecovery  bool  // keep reachable alternatives even if slower than broken original ETA
 }
 
 // RoutingResult holds the user's current journey and the ranked alternatives.

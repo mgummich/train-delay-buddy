@@ -2,8 +2,10 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/verspaetungsbegleiter/backend/internal/journey"
+	"github.com/verspaetungsbegleiter/backend/internal/metrics"
 	"github.com/verspaetungsbegleiter/backend/internal/problem"
 	"github.com/verspaetungsbegleiter/backend/internal/routing"
 )
@@ -21,15 +24,26 @@ type AlternativesHandler struct {
 	engine         routing.Engine
 	triggerTimeout time.Duration
 	serverCtx      context.Context
+	pool           *journey.WorkerPool
 }
 
 func NewAlternativesHandler(store journey.Store, engine routing.Engine, triggerTimeout time.Duration, serverCtx context.Context) *AlternativesHandler {
 	return &AlternativesHandler{store: store, engine: engine, triggerTimeout: triggerTimeout, serverCtx: serverCtx}
 }
 
+// WithWorkerPool routes manual recomputation tasks through the bounded HAFAS worker pool.
+func (h *AlternativesHandler) WithWorkerPool(pool *journey.WorkerPool) *AlternativesHandler {
+	h.pool = pool
+	return h
+}
+
 type alternativesResponse struct {
 	Data       []journey.Alternative `json:"data"`
 	TotalCount int                   `json:"totalCount"`
+}
+
+type triggerAlternativesRequest struct {
+	Filters *journey.Filters `json:"filters"`
 }
 
 // Get returns the cached alternatives list. ETag-cached.
@@ -43,7 +57,7 @@ func (h *AlternativesHandler) Get(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if _, err := h.store.Get(r.Context(), id); errors.Is(err, journey.ErrNotFound) {
+	if _, err := resolveJourney(r, h.store, id); errors.Is(err, journey.ErrNotFound) {
 		problem.Write(w, r, problem.Problem{
 			Type:   "urn:verspbegl:error:journey-not-found",
 			Title:  "Journey Not Found",
@@ -84,10 +98,11 @@ func (h *AlternativesHandler) Get(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, alternativesResponse{Data: alts, TotalCount: total})
 }
 
-// Trigger kicks off a fresh alternatives recomputation. Returns 202 immediately.
+// Trigger kicks off a fresh alternatives recomputation (optionally updating journey filters).
+// Returns 202 immediately once queued on the worker pool.
 func (h *AlternativesHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	j, err := h.store.Get(r.Context(), id)
+	j, err := resolveJourney(r, h.store, id)
 	if errors.Is(err, journey.ErrNotFound) {
 		problem.Write(w, r, problem.Problem{
 			Type:   "urn:verspbegl:error:journey-not-found",
@@ -106,22 +121,73 @@ func (h *AlternativesHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	go func() {
+	// Optional filter payload lets clients apply FilterSheet changes before recomputing.
+	activeFilters := j.Filters
+	if r.Body != nil {
+		r.Body = http.MaxBytesReader(w, r.Body, 1024)
+		var body triggerAlternativesRequest
+		if decErr := json.NewDecoder(r.Body).Decode(&body); decErr != nil && !errors.Is(decErr, io.EOF) {
+			problem.Write(w, r, problem.Problem{
+				Type:   "urn:verspbegl:error:malformed-request",
+				Title:  "Malformed Request",
+				Status: http.StatusBadRequest,
+				Detail: "Request body is not valid JSON.",
+			})
+			return
+		} else if body.Filters != nil {
+			next := *body.Filters
+			if next.SafetyLevel == "" {
+				next.SafetyLevel = journey.SafetyLevelNormal
+			}
+			activeFilters = next
+			if updater, ok := h.store.(interface {
+				UpdateFilters(context.Context, *journey.Journey, journey.Filters) (*journey.Journey, error)
+			}); ok {
+				if updated, uErr := updater.UpdateFilters(r.Context(), j, activeFilters); uErr == nil && updated != nil {
+					j = updated
+				}
+			}
+		}
+	}
+
+	jobSnapshot := *j
+	jobSnapshot.Filters = activeFilters
+	task := func() {
 		ctx, cancel := context.WithTimeout(h.serverCtx, h.triggerTimeout)
 		defer cancel()
-		result, err := h.engine.Route(ctx, routing.RoutingRequest{
-			TrainNumber:    j.TrainNumber,
-			ToStationID:    j.Destination.ID,
-			ToStationName:  j.Destination.Name,
+		result, routeErr := h.engine.Route(ctx, routing.RoutingRequest{
+			TrainNumber:    jobSnapshot.TrainNumber,
+			ToStationID:    jobSnapshot.Destination.ID,
+			ToStationName:  jobSnapshot.Destination.Name,
 			DepartureAfter: time.Now(),
-			Filters:        j.Filters,
-			InstallID:      j.InstallID,
+			Filters:        jobSnapshot.Filters,
+			InstallID:      jobSnapshot.InstallID,
+			AllowRecovery:  jobSnapshot.Summary.Status == journey.StatusFailed,
 		})
-		if err != nil || len(result.Alternatives) == 0 {
+		if routeErr != nil {
 			return
 		}
-		h.store.UpdateAlternatives(ctx, id, result.Alternatives)
-	}()
+		alts := result.Alternatives
+		if alts == nil {
+			alts = []journey.Alternative{}
+		}
+		_ = h.store.UpdateAlternatives(ctx, id, alts)
+	}
+
+	if h.pool != nil {
+		if !h.pool.Submit(task) {
+			metrics.WorkerPoolDroppedTotal.Inc()
+			problem.Write(w, r, problem.Problem{
+				Type:   "urn:verspbegl:error:capacity-exceeded",
+				Title:  "Service Unavailable",
+				Status: http.StatusServiceUnavailable,
+				Detail: "Routing worker queue is temporarily full.",
+			})
+			return
+		}
+	} else {
+		go task()
+	}
 
 	writeJSON(w, http.StatusAccepted, map[string]string{
 		"status":   "computing",

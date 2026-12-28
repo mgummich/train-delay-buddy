@@ -121,26 +121,30 @@ type Stop struct {
 	PlatformPlanned       *string    `json:"platformPlanned"`
 	PlatformActual        *string    `json:"platformActual"`
 	TransferBufferMinutes *int       `json:"transferBufferMinutes"`
+	Latitude              *float64   `json:"latitude,omitempty"`
+	Longitude             *float64   `json:"longitude,omitempty"`
 }
 
 // Leg is one unbroken train segment within a Journey.
 // Spans from boarding to alighting the same vehicle; TripID links to the HAFAS trip.
 type Leg struct {
-	LegID                string     `json:"legId"`
-	VehicleNumber        string     `json:"vehicleNumber"`
-	LineName             string     `json:"lineName"`
-	Operator             string     `json:"operator"`
-	DepartureTimePlanned time.Time  `json:"departureTimePlanned"`
-	DepartureTimeActual  *time.Time `json:"departureTimeActual"`
-	ArrivalTimePlanned   time.Time  `json:"arrivalTimePlanned"`
-	ArrivalTimeActual    *time.Time `json:"arrivalTimeActual"`
-	DelayMinutes         *int       `json:"delayMinutes"`
-	PlatformPlanned      *string    `json:"platformPlanned"`
-	PlatformActual       *string    `json:"platformActual"`
-	Status               LegStatus  `json:"status"`
-	IsWalkingSegment     bool       `json:"isWalkingSegment"`
-	Stops                []Stop     `json:"stops"`
-	TripID               string     `json:"-"`
+	LegID                  string     `json:"legId"`
+	VehicleNumber          string     `json:"vehicleNumber"`
+	LineName               string     `json:"lineName"`
+	Operator               string     `json:"operator"`
+	DepartureTimePlanned   time.Time  `json:"departureTimePlanned"`
+	DepartureTimeActual    *time.Time `json:"departureTimeActual"`
+	ArrivalTimePlanned     time.Time  `json:"arrivalTimePlanned"`
+	ArrivalTimeActual      *time.Time `json:"arrivalTimeActual"`
+	DelayMinutes           *int       `json:"delayMinutes"`
+	PlatformPlanned        *string    `json:"platformPlanned"`
+	PlatformActual         *string    `json:"platformActual"`
+	ArrivalPlatformPlanned *string    `json:"arrivalPlatformPlanned,omitempty"`
+	ArrivalPlatformActual  *string    `json:"arrivalPlatformActual,omitempty"`
+	Status                 LegStatus  `json:"status"`
+	IsWalkingSegment       bool       `json:"isWalkingSegment"`
+	Stops                  []Stop     `json:"stops"`
+	TripID                 string     `json:"-"`
 }
 
 // Filters constrains which alternative routes are considered during BFS routing.
@@ -162,19 +166,21 @@ type Alternative struct {
 // Journey is the root entity created when a user begins monitoring a trip.
 // Persisted in Postgres; cached in Redis for fast polling reads.
 type Journey struct {
-	ID           string     `json:"journeyId"`
-	InstallID    string     `json:"-"`
-	TrainNumber  string     `json:"trainNumber"`
-	Destination  StationRef `json:"destination"`
-	Filters      Filters    `json:"filters"`
-	Summary      Summary    `json:"summary"`
-	Legs         []Leg      `json:"legs"`
-	Stops        []Stop     `json:"stops"`
-	ETagEpoch    int64      `json:"-"`
-	ETagCounter  int        `json:"-"`
-	CreatedAt    time.Time  `json:"-"`
-	TerminatedAt *time.Time `json:"-"`
-	LastPolledAt *time.Time `json:"-"`
+	ID               string     `json:"journeyId"`
+	InstallID        string     `json:"-"`
+	TrainNumber      string     `json:"trainNumber"`
+	Destination      StationRef `json:"destination"`
+	Filters          Filters    `json:"filters"`
+	Summary          Summary    `json:"summary"`
+	Legs             []Leg      `json:"legs"`
+	Stops            []Stop     `json:"stops"`
+	OriginalETA      *time.Time `json:"-"`
+	PreviousRouteETA *time.Time `json:"-"`
+	ETagEpoch        int64      `json:"-"`
+	ETagCounter      int        `json:"-"`
+	CreatedAt        time.Time  `json:"-"`
+	TerminatedAt     *time.Time `json:"-"`
+	LastPolledAt     *time.Time `json:"-"`
 }
 
 // ETag returns the HTTP conditional-request version string for this journey.

@@ -18,7 +18,10 @@
     "plausibilityTitle": "Bist du in diesem Zug?",
     "plausibilityBody": "Wir konnten nicht sicher feststellen, dass du gerade in diesem Zug bist.",
     "plausibilityConfirm": "Ja, Route planen",
-    "plausibilityDeny": "Nein, ich sitze nicht in diesem Zug"
+    "plausibilityDeny": "Nein, ich sitze nicht in diesem Zug",
+    "resumeTitle": "Aktive Reise wird überwacht",
+    "resumeCta": "Zum Reisebegleiter →",
+    "submitError": "Verbindung konnte nicht geplant werden — bitte erneut versuchen."
   },
   "alternatives": {
     "eyebrow": "Alternativen",
@@ -30,6 +33,8 @@
     "filterReset": "Zurücksetzen",
     "recalcBtn": "Neu berechnen",
     "selectRoute": "Diese Route wählen",
+    "adoptError": "Route konnte nicht übernommen werden — bitte erneut versuchen.",
+    "monitorCurrentBtn": "Aktuellen Zug im Reisebegleiter überwachen",
     "empty": {
       "heading": "Aktuell keine schnellere Verbindung",
       "body": "Dein jetziger Zug ist gerade die beste Option. Wir suchen weiter und melden uns, sobald etwas Schnelleres auftaucht.",
@@ -41,6 +46,8 @@
   },
   "companion": {
     "eyebrow": "Reisebegleiter",
+    "loadError": "Reise konnte nicht geladen werden.",
+    "onOriginalRoute": "Aktuelle Verbindung · Voraussichtliche Ankunft",
     "timeGain": "{{minutes}} Min schneller",
     "vsOriginal": "als dein ursprünglicher Zug · Ankunft {{time}}",
     "vsSchedule": "Gegenüber Fahrplan: +{{minutes}} Min Verspätung",
@@ -86,7 +93,23 @@
     "retry": "Erneut versuchen"
   },
   "settings": {
-    "eyebrow": "Einstellungen"
+    "eyebrow": "Einstellungen",
+    "appearance": "Darstellung",
+    "themeSystem": "System",
+    "themeLight": "Hell",
+    "themeDark": "Dunkel",
+    "routing": "Standard-Suchfilter",
+    "dbOnly": "Nur DB-Züge",
+    "dbOnlySub": "Filtert Flixtrain und andere Drittanbieter standardmäßig heraus.",
+    "maxTransfers": "Maximale Umstiege",
+    "anyTransfers": "egal",
+    "safetyLevel": "Umstiegspuffer",
+    "safetyAggressive": "Aggressiv (3m)",
+    "safetyNormal": "Normal (8m)",
+    "safetyCautious": "Vorsichtig (15m)",
+    "language": "Sprache",
+    "about": "Über VerspätungsBegleiter",
+    "aboutBody": "Echtzeit-Umleitungsassistent für Bahnreisen. Kein Ticketverkauf, keine offizielle DB-Anwendung."
   },
   "install": {
     "ios": "Zum Home-Bildschirm hinzufügen für zuverlässigere Updates.",

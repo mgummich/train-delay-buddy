@@ -184,3 +184,52 @@ func TestDeleteJourney_NotFound_Returns404(t *testing.T) {
 		t.Errorf("expected 404, got %d", rr.Code)
 	}
 }
+
+func TestAdoptJourney_PromotesAlternativeAndTerminatesParent(t *testing.T) {
+	store := newMockStore()
+	now := time.Now().UTC().Truncate(time.Second)
+	parentID := "jrn_parent000000000000001"
+	altID := "jrn_adopted00000000000001"
+	gain := 20
+
+	store.journeys[parentID] = &journey.Journey{
+		ID:          parentID,
+		InstallID:   "00000000-0000-4000-8000-000000000001",
+		TrainNumber: "ICE 123",
+		Destination: journey.StationRef{ID: "8011160", Name: "Berlin Hbf"},
+		Filters:     journey.Filters{DBOnly: true, SafetyLevel: journey.SafetyLevelNormal},
+		Summary: journey.Summary{
+			ETA: now.Add(2 * time.Hour), Status: journey.StatusCritical,
+			DataConfidence: journey.DataConfidenceHigh, DataFetchedAt: now, LastUpdatedAt: now,
+		},
+	}
+	store.alts[parentID] = []journey.Alternative{{
+		JourneyID: altID,
+		Summary: journey.Summary{
+			ETA: now.Add(100 * time.Minute), TimeGainVsOriginalMinutes: &gain,
+			Status: journey.StatusOK, DataConfidence: journey.DataConfidenceHigh,
+			DataFetchedAt: now, LastUpdatedAt: now,
+		},
+		Legs: []journey.Leg{},
+	}}
+
+	h := newTestJourneysHandler(store, &mockEngine{}, 2000)
+	r := chi.NewRouter()
+	r.Post("/v1/journeys/{id}/adopt", h.Adopt)
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/journeys/"+parentID+"/adopt",
+		bytes.NewBufferString(`{"alternativeId":"`+altID+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	serveRouter(t, r, rr, req)
+
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("expected 201 Created, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if _, err := store.Get(context.Background(), altID); err != nil {
+		t.Fatalf("adopted journey %s must be persisted in store: %v", altID, err)
+	}
+	if _, err := store.Get(context.Background(), parentID); err == nil {
+		t.Errorf("superseded parent journey %s should be terminated", parentID)
+	}
+}

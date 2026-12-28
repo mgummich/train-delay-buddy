@@ -171,25 +171,46 @@ test.describe("full-stack journey flow — real data", () => {
       },
       data: {
         trainNumber: train.trainNumber,
-        destinationStationId: destStop.id,
+        destination: destStop.id,
+        iAmOnThisTrain: true,
         filters: {},
       },
     });
 
-    // 201 = journey created, 409 = idempotency replay (also fine)
-    expect([201, 409]).toContain(res.status());
+    // 201 = journey created, 200/409 = idempotency replay/conflict
+    expect([200, 201, 409]).toContain(res.status());
 
     const body = await res.json() as {
       journeyId: string;
       summary: { status: string };
       plausibility: { onTrainConfidence: string };
+      alternatives: Array<{ journeyId: string }>;
     };
     expect(body.journeyId).toMatch(/^jrn_/);
     expect(body.summary).toHaveProperty("status");
     expect(body.plausibility).toHaveProperty("onTrainConfidence");
 
-    // Clean up — terminate the journey so the poller doesn't run indefinitely
-    await request.delete(`${BACKEND}/v1/journeys/${body.journeyId}`, {
+    let activeId = body.journeyId;
+    // Verify adopting an alternative persists a retrievable monitored journey for CompanionScreen
+    if (body.alternatives.length > 0) {
+      const adoptRes = await request.post(`${BACKEND}/v1/journeys/${body.journeyId}/adopt`, {
+        headers: {
+          "Content-Type": "application/json",
+          "X-Install-Id": "integration-test-00000000",
+        },
+        data: { alternativeId: body.alternatives[0].journeyId },
+      });
+      expect(adoptRes.status()).toBe(201);
+      activeId = body.alternatives[0].journeyId;
+
+      const getAdopted = await request.get(`${BACKEND}/v1/journeys/${activeId}`, {
+        headers: { "X-Install-Id": "integration-test-00000000" },
+      });
+      expect(getAdopted.status()).toBe(200);
+    }
+
+    // Clean up — terminate the active journey so the poller doesn't run indefinitely
+    await request.delete(`${BACKEND}/v1/journeys/${activeId}`, {
       headers: { "X-Install-Id": "integration-test-00000000" },
     });
   });

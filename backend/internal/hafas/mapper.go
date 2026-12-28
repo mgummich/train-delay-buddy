@@ -158,8 +158,17 @@ func MapHAFASJourney(
 	now time.Time,
 ) journey.Journey {
 	legs := mapLegs(hj.Legs, now)
-	stops := collectStopsFromLegs(legs)
+	stops := journey.CollectStopsFromLegs(legs)
 	summary := journey.ComputeSummary(legs, destination, filters, originalETA, now)
+
+	var origCopy *time.Time
+	if originalETA != nil {
+		t := *originalETA
+		origCopy = &t
+	} else if !summary.ETA.IsZero() {
+		t := summary.ETA
+		origCopy = &t
+	}
 
 	return journey.Journey{
 		ID:          id,
@@ -170,6 +179,7 @@ func MapHAFASJourney(
 		Summary:     summary,
 		Legs:        legs,
 		Stops:       stops,
+		OriginalETA: origCopy,
 		ETagEpoch:   now.Unix(),
 		ETagCounter: 1,
 		CreatedAt:   now,
@@ -215,6 +225,8 @@ func mapLegs(hafasLegs []HAFASLeg, now time.Time) []journey.Leg {
 		}
 		leg.PlatformPlanned = firstNonNilStr(hl.PlannedDeparturePlatform, hl.PlannedArrivalPlatform)
 		leg.PlatformActual = firstNonNilStr(hl.DeparturePlatform, hl.ArrivalPlatform)
+		leg.ArrivalPlatformPlanned = hl.PlannedArrivalPlatform
+		leg.ArrivalPlatformActual = hl.ArrivalPlatform
 		leg.Status = inferLegStatus(hl, now)
 		legs = append(legs, leg)
 	}
@@ -227,6 +239,10 @@ func mapStopovers(ss []HAFASStopover) []journey.Stop {
 		stop := journey.Stop{
 			StationID:   s.Stop.ID,
 			StationName: s.Stop.Name,
+		}
+		if s.Stop.Location != nil {
+			stop.Latitude = s.Stop.Location.Latitude
+			stop.Longitude = s.Stop.Location.Longitude
 		}
 		planned := firstNonNil(s.PlannedArrival, s.Arrival)
 		if planned != nil {
@@ -249,22 +265,6 @@ func mapStopovers(ss []HAFASStopover) []journey.Stop {
 		stop.PlatformPlanned = firstNonNilStr(s.PlannedArrivalPlatform, s.PlannedDeparturePlatform)
 		stop.PlatformActual = firstNonNilStr(s.ArrivalPlatform, s.DeparturePlatform)
 		stops = append(stops, stop)
-	}
-	return stops
-}
-
-// collectStopsFromLegs builds a deduplicated stop list from already-mapped legs,
-// avoiding a second pass over raw HAFAS stopovers.
-func collectStopsFromLegs(legs []journey.Leg) []journey.Stop {
-	var stops []journey.Stop
-	seen := make(map[string]bool)
-	for _, leg := range legs {
-		for _, s := range leg.Stops {
-			if !seen[s.StationID] {
-				stops = append(stops, s)
-				seen[s.StationID] = true
-			}
-		}
 	}
 	return stops
 }

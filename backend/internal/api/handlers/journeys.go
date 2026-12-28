@@ -12,10 +12,20 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	mw "github.com/verspaetungsbegleiter/backend/internal/api/middleware"
 	"github.com/verspaetungsbegleiter/backend/internal/journey"
 	"github.com/verspaetungsbegleiter/backend/internal/problem"
 	"github.com/verspaetungsbegleiter/backend/internal/routing"
 )
+
+// resolveJourney reuses the ownership-verified journey attached to ctx by JourneyOwnership,
+// falling back to store.Get when the handler is invoked directly in unit tests.
+func resolveJourney(r *http.Request, store journey.Store, id string) (*journey.Journey, error) {
+	if j := mw.JourneyFromContext(r.Context()); j != nil && j.ID == id {
+		return j, nil
+	}
+	return store.Get(r.Context(), id)
+}
 
 // JourneysHandler handles POST/GET/DELETE /v1/journeys[/{id}].
 type JourneysHandler struct {
@@ -32,8 +42,12 @@ func NewJourneysHandler(store journey.Store, engine routing.Engine, poller *jour
 type createRequest struct {
 	TrainNumber    string           `json:"trainNumber"`
 	Destination    string           `json:"destination"`
-	IAmOnThisTrain bool             `json:"iAmOnThisTrain"`
+	IAmOnThisTrain *bool            `json:"iAmOnThisTrain"`
 	Filters        *journey.Filters `json:"filters"`
+}
+
+type adoptRequest struct {
+	AlternativeID string `json:"alternativeId"`
 }
 
 type createResponse struct {
@@ -86,6 +100,27 @@ func (h *JourneysHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if req.Destination == "" {
 		fieldErrors = append(fieldErrors, problem.FieldError{Field: "destination", Message: "required"})
 	}
+	filters := journey.Filters{DBOnly: true, SafetyLevel: journey.SafetyLevelNormal}
+	if req.Filters != nil {
+		filters = *req.Filters
+		if filters.SafetyLevel == "" {
+			filters.SafetyLevel = journey.SafetyLevelNormal
+		}
+		switch filters.SafetyLevel {
+		case journey.SafetyLevelAggressive, journey.SafetyLevelNormal, journey.SafetyLevelCautious:
+		default:
+			fieldErrors = append(fieldErrors, problem.FieldError{
+				Field:   "filters.safetyLevel",
+				Message: "must be one of: aggressive, normal, cautious",
+			})
+		}
+		if filters.MaxTransfers != nil && *filters.MaxTransfers < 0 {
+			fieldErrors = append(fieldErrors, problem.FieldError{
+				Field:   "filters.maxTransfers",
+				Message: "must be >= 0",
+			})
+		}
+	}
 	if len(fieldErrors) > 0 {
 		problem.Write(w, r, problem.Problem{
 			Type:   "urn:verspbegl:error:validation-error",
@@ -94,14 +129,6 @@ func (h *JourneysHandler) Create(w http.ResponseWriter, r *http.Request) {
 			Errors: fieldErrors,
 		})
 		return
-	}
-
-	filters := journey.Filters{DBOnly: true, SafetyLevel: journey.SafetyLevelNormal}
-	if req.Filters != nil {
-		filters = *req.Filters
-		if filters.SafetyLevel == "" {
-			filters.SafetyLevel = journey.SafetyLevelNormal
-		}
 	}
 
 	// Idempotency-Key handling.
@@ -162,8 +189,18 @@ func (h *JourneysHandler) Create(w http.ResponseWriter, r *http.Request) {
 		DepartureAfter: time.Now(),
 		Filters:        filters,
 		InstallID:      installID,
+		IAmOnThisTrain: req.IAmOnThisTrain,
 	})
 	if err != nil {
+		if errors.Is(err, routing.ErrTrainNotFound) {
+			problem.Write(w, r, problem.Problem{
+				Type:   "urn:verspbegl:error:train-not-found",
+				Title:  "Train Not Found",
+				Status: http.StatusNotFound,
+				Detail: fmt.Sprintf("Train %s was not found serving destination %s.", req.TrainNumber, req.Destination),
+			})
+			return
+		}
 		problem.Write(w, r, problem.Problem{
 			Type:   "urn:verspbegl:error:upstream-unavailable",
 			Title:  "Service Unavailable",
@@ -228,7 +265,7 @@ func (h *JourneysHandler) Create(w http.ResponseWriter, r *http.Request) {
 // Get handles GET /v1/journeys/{id}.
 func (h *JourneysHandler) Get(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	j, err := h.store.Get(r.Context(), id)
+	j, err := resolveJourney(r, h.store, id)
 	if errors.Is(err, journey.ErrNotFound) {
 		problem.Write(w, r, problem.Problem{
 			Type:   "urn:verspbegl:error:journey-not-found",
@@ -246,7 +283,166 @@ func (h *JourneysHandler) Get(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, j)
+	out := *j
+	if out.Legs == nil {
+		out.Legs = []journey.Leg{}
+	}
+	if out.Stops == nil {
+		out.Stops = []journey.Stop{}
+	}
+	writeJSON(w, http.StatusOK, &out)
+}
+
+// Adopt handles POST /v1/journeys/{id}/adopt — promotes a candidate alternative
+// into a persisted, live-polled journey and terminates the superseded journey.
+func (h *JourneysHandler) Adopt(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	ct, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if ct != "application/json" {
+		problem.Write(w, r, problem.Problem{
+			Type:   "urn:verspbegl:error:malformed-request",
+			Title:  "Malformed Request",
+			Status: http.StatusBadRequest,
+			Detail: "Content-Type must be application/json.",
+		})
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 1024)
+	var req adoptRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		problem.Write(w, r, problem.Problem{
+			Type:   "urn:verspbegl:error:malformed-request",
+			Title:  "Malformed Request",
+			Status: http.StatusBadRequest,
+			Detail: "Request body is not valid JSON.",
+		})
+		return
+	}
+	if req.AlternativeID == "" {
+		problem.Write(w, r, problem.Problem{
+			Type:   "urn:verspbegl:error:validation-error",
+			Title:  "Validation Error",
+			Status: http.StatusUnprocessableEntity,
+			Errors: []problem.FieldError{{Field: "alternativeId", Message: "required"}},
+		})
+		return
+	}
+
+	parent, err := resolveJourney(r, h.store, id)
+	if errors.Is(err, journey.ErrNotFound) {
+		problem.Write(w, r, problem.Problem{
+			Type:   "urn:verspbegl:error:journey-not-found",
+			Title:  "Journey Not Found",
+			Status: http.StatusNotFound,
+			Detail: fmt.Sprintf("Journey %s does not exist or has expired.", id),
+		})
+		return
+	}
+	if err != nil {
+		problem.Write(w, r, problem.Problem{
+			Type:   "urn:verspbegl:error:internal-error",
+			Title:  "Internal Server Error",
+			Status: http.StatusInternalServerError,
+		})
+		return
+	}
+
+	alts, _, err := h.store.GetAlternatives(r.Context(), id)
+	if err != nil {
+		problem.Write(w, r, problem.Problem{
+			Type:   "urn:verspbegl:error:journey-not-found",
+			Title:  "Journey Not Found",
+			Status: http.StatusNotFound,
+			Detail: fmt.Sprintf("Alternative %s not found for journey %s.", req.AlternativeID, id),
+		})
+		return
+	}
+
+	var chosen *journey.Alternative
+	for i := range alts {
+		if alts[i].JourneyID == req.AlternativeID {
+			chosen = &alts[i]
+			break
+		}
+	}
+	if chosen == nil {
+		problem.Write(w, r, problem.Problem{
+			Type:   "urn:verspbegl:error:journey-not-found",
+			Title:  "Journey Not Found",
+			Status: http.StatusNotFound,
+			Detail: fmt.Sprintf("Alternative %s does not exist for journey %s.", req.AlternativeID, id),
+		})
+		return
+	}
+
+	now := time.Now()
+	origETA := parent.OriginalETA
+	if origETA == nil && !parent.Summary.ETA.IsZero() {
+		t := parent.Summary.ETA
+		origETA = &t
+	}
+	var prevETA *time.Time
+	if !parent.Summary.ETA.IsZero() {
+		t := parent.Summary.ETA
+		prevETA = &t
+	}
+
+	trainNumber := parent.TrainNumber
+	for _, l := range chosen.Legs {
+		if !l.IsWalkingSegment && l.VehicleNumber != "" {
+			trainNumber = l.VehicleNumber
+			break
+		}
+	}
+
+	legs := chosen.Legs
+	if legs == nil {
+		legs = []journey.Leg{}
+	}
+	stops := journey.CollectStopsFromLegs(legs)
+	summary := chosen.Summary
+	summary.AlternativeAvailable = false
+	if prevETA != nil && !summary.ETA.IsZero() {
+		gain := int(prevETA.Sub(summary.ETA).Minutes())
+		summary.TimeGainVsCurrentRouteMinutes = &gain
+	}
+
+	adopted := journey.Journey{
+		ID:               chosen.JourneyID,
+		InstallID:        parent.InstallID,
+		TrainNumber:      trainNumber,
+		Destination:      parent.Destination,
+		Filters:          parent.Filters,
+		Summary:          summary,
+		Legs:             legs,
+		Stops:            stops,
+		OriginalETA:      origETA,
+		PreviousRouteETA: prevETA,
+		ETagEpoch:        now.Unix(),
+		ETagCounter:      1,
+		CreatedAt:        now,
+	}
+
+	if err := h.store.Create(r.Context(), &adopted, []journey.Alternative{}); err != nil {
+		problem.Write(w, r, problem.Problem{
+			Type:   "urn:verspbegl:error:internal-error",
+			Title:  "Internal Server Error",
+			Status: http.StatusInternalServerError,
+		})
+		return
+	}
+
+	if h.poller != nil {
+		h.poller.Stop(parent.ID)
+	}
+	_ = h.store.Terminate(r.Context(), parent.ID)
+	if h.poller != nil {
+		h.poller.Start(adopted.ID)
+	}
+
+	w.Header().Set("Location", "/v1/journeys/"+adopted.ID)
+	writeJSON(w, http.StatusCreated, &adopted)
 }
 
 // Delete handles DELETE /v1/journeys/{id}.

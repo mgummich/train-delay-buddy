@@ -145,9 +145,28 @@ export class MockServer {
       r.fulfill({ json: { legs: [], stops: [] } }),
     );
 
-    await this.page.route(`**/journeys/${journeyId}/alternatives`, async (r) =>
-      r.fulfill({ json: { data: alternatives, totalCount: alternatives.length } }),
-    );
+    await this.page.route(`**/journeys/${journeyId}/alternatives`, async (r) => {
+      if (r.request().method() === "POST") {
+        await r.fulfill({
+          status: 202,
+          json: { status: "computing", pollPath: `/v1/journeys/${journeyId}/alternatives` },
+        });
+        return;
+      }
+      await r.fulfill({ json: { data: alternatives, totalCount: alternatives.length } });
+    });
+
+    await this.page.route(`**/journeys/${journeyId}/adopt`, async (r) => {
+      const body = (r.request().postDataJSON?.() ?? {}) as { alternativeId?: string };
+      const chosen = alternatives.find((a) => a.journeyId === body.alternativeId) ?? alternatives[0];
+      const adoptedId = chosen?.journeyId ?? body.alternativeId ?? journeyId;
+      const adoptedSummary = (chosen?.summary as Summary | undefined) ?? summary;
+      await r.fulfill({
+        status: 201,
+        headers: { Location: `/v1/journeys/${adoptedId}` },
+        json: { journeyId: adoptedId, summary: adoptedSummary, legs: chosen?.legs ?? [], stops: [] },
+      });
+    });
 
     // Mock routes for each alternative journey so companion loads after selection.
     for (const alt of alternatives) {

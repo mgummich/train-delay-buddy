@@ -115,3 +115,31 @@ func TestRateLimiter_RemainingUnseenKeyReturnsBurst(t *testing.T) {
 		t.Errorf("unseen key: expected burst=60, got %d", got)
 	}
 }
+
+func TestRateLimit_Middleware_BlocksRotatingInstallIDsFromSameIP(t *testing.T) {
+	install := middleware.NewRateLimiter(60)
+	ip := middleware.NewRateLimiter(2)
+
+	handler := middleware.RateLimit(middleware.NewMemoryLimiter(install), middleware.NewMemoryLimiter(ip), 60, 2)(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }),
+	)
+
+	callWithInstall := func(id string) int {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = "203.0.113.9:12345"
+		req.Header.Set("X-Install-Id", id)
+		rr := httptest.NewRecorder()
+		handler.ServeHTTP(rr, req)
+		return rr.Code
+	}
+
+	if callWithInstall("install-1") != http.StatusOK {
+		t.Fatal("call 1 should succeed")
+	}
+	if callWithInstall("install-2") != http.StatusOK {
+		t.Fatal("call 2 should succeed")
+	}
+	if callWithInstall("install-3") != http.StatusTooManyRequests {
+		t.Fatal("call 3 with rotated X-Install-Id from same IP must be blocked by IP ceiling (429)")
+	}
+}

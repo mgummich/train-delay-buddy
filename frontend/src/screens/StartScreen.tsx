@@ -1,8 +1,6 @@
-import { useState, useId, useEffect, useRef } from 'react'
+import { useState, useId, useEffect, useRef, type KeyboardEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useForm, Controller } from 'react-hook-form'
-import { zodResolver } from '@hookform/resolvers/zod'
-import { z } from 'zod'
+import { useForm, Controller, type Resolver } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { Switch } from '@/components/ui/switch'
 import { AppBar } from '@/components/AppBar'
@@ -14,19 +12,28 @@ import { apiClient } from '@/api/client'
 import { useJourneyStore } from '@/store/journeyStore'
 import { useInstallStore } from '@/store/installStore'
 
-const schema = z.object({
-  trainNumber: z.string().min(3, 'Zugnummer eingeben'),
-  destination: z.object(
-    {
-      id: z.string(),
-      name: z.string(),
-    },
-    { error: 'Zielbahnhof wählen' }
-  ),
-  onTrain: z.boolean(),
-})
+interface FormValues {
+  trainNumber: string
+  destination: {
+    id: string
+    name: string
+  }
+  onTrain: boolean
+}
 
-type FormValues = z.infer<typeof schema>
+const startFormResolver: Resolver<FormValues> = (values) => {
+  const errors: Record<string, { type: string; message: string }> = {}
+  if (!values.trainNumber || values.trainNumber.length < 3) {
+    errors.trainNumber = { type: 'minLength', message: 'Zugnummer eingeben' }
+  }
+  if (!values.destination?.id || !values.destination?.name) {
+    errors.destination = { type: 'required', message: 'Zielbahnhof wählen' }
+  }
+  return {
+    values: Object.keys(errors).length === 0 ? values : {},
+    errors,
+  }
+}
 
 function IconBolt({ size = 13 }: { size?: number }) {
   return (
@@ -77,10 +84,12 @@ function IconPin({ size = 18 }: { size?: number }) {
 export function StartScreen() {
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const { setJourney } = useJourneyStore()
+  const { journeyId: activeJourneyId, setJourney } = useJourneyStore()
   const { filters } = useInstallStore()
   const [plausibilityOpen, setPlausibilityOpen] = useState(false)
   const [pendingJourneyId, setPendingJourneyId] = useState<string | null>(null)
+  const [submitError, setSubmitError] = useState<string | null>(null)
+  const [activeStationIdx, setActiveStationIdx] = useState(-1)
   const trainValidation = useTrainValidation()
   const stationSearch = useStationSearch()
   const [showStationDropdown, setShowStationDropdown] = useState(false)
@@ -88,6 +97,9 @@ export function StartScreen() {
   const destInputRef = useRef<HTMLInputElement>(null)
   const trainInputId = useId()
   const destInputId = useId()
+  const listboxId = useId()
+
+  const dropdownVisible = showStationDropdown && stationSearch.stations.length > 0
 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
@@ -103,7 +115,7 @@ export function StartScreen() {
   }, [showStationDropdown])
 
   const form = useForm<FormValues>({
-    resolver: zodResolver(schema),
+    resolver: startFormResolver,
     defaultValues: { trainNumber: '', onTrain: true },
   })
 
@@ -112,42 +124,81 @@ export function StartScreen() {
     trainValidation.validate(val)
   }
 
-  async function onSubmit(values: FormValues) {
-    const idempotencyKey = crypto.randomUUID()
-    const { data, error } = await apiClient.POST('/journeys', {
-      body: {
-        trainNumber: values.trainNumber.trim().toUpperCase(),
-        destination: values.destination.id,
-        iAmOnThisTrain: values.onTrain,
-        filters: {
-          dbOnly: filters.dbOnly,
-          maxTransfers: filters.maxTransfers,
-          safetyLevel: filters.safetyLevel,
-        },
-      },
-      headers: { 'Idempotency-Key': idempotencyKey },
-    })
+  function selectStation(s: { id: string; name: string }) {
+    form.setValue('destination', s, { shouldValidate: true })
+    stationSearch.clear()
+    setShowStationDropdown(false)
+    setActiveStationIdx(-1)
+    if (destInputRef.current) destInputRef.current.value = s.name
+  }
 
-    if (error) {
-      const prob = error as { errors?: Array<{ field: string; message: string }> }
-      const validFields = new Set<keyof FormValues>(['trainNumber', 'destination', 'onTrain'])
-      prob.errors?.forEach(({ field, message }) => {
-        if (validFields.has(field as keyof FormValues)) {
-          form.setError(field as keyof FormValues, { message })
-        }
-      })
-      return
+  function handleStationKeyDown(e: KeyboardEvent<HTMLInputElement>) {
+    if (!dropdownVisible) return
+    const items = stationSearch.stations
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      setActiveStationIdx((i) => (i + 1) % items.length)
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      setActiveStationIdx((i) => (i <= 0 ? items.length - 1 : i - 1))
+    } else if (e.key === 'Enter' && activeStationIdx >= 0 && items[activeStationIdx]) {
+      e.preventDefault()
+      selectStation(items[activeStationIdx])
+    } else if (e.key === 'Escape') {
+      setShowStationDropdown(false)
+      setActiveStationIdx(-1)
     }
+  }
 
-    if (!data) return
+  async function onSubmit(values: FormValues) {
+    setSubmitError(null)
+    const idempotencyKey = crypto.randomUUID()
+    try {
+      const { data, error } = await apiClient.POST('/journeys', {
+        body: {
+          trainNumber: values.trainNumber.trim().toUpperCase(),
+          destination: values.destination.id,
+          iAmOnThisTrain: values.onTrain,
+          filters: {
+            dbOnly: filters.dbOnly,
+            maxTransfers: filters.maxTransfers,
+            safetyLevel: filters.safetyLevel,
+          },
+        },
+        headers: { 'Idempotency-Key': idempotencyKey },
+      })
 
-    setJourney(data.journeyId, null)
+      if (error) {
+        const prob = error as {
+          detail?: string
+          errors?: Array<{ field: string; message: string }>
+        }
+        const validFields = new Set<keyof FormValues>(['trainNumber', 'destination', 'onTrain'])
+        let handledFieldError = false
+        prob.errors?.forEach(({ field, message }) => {
+          if (validFields.has(field as keyof FormValues)) {
+            form.setError(field as keyof FormValues, { message })
+            handledFieldError = true
+          }
+        })
+        if (!handledFieldError) {
+          setSubmitError(prob.detail ?? t('start.submitError'))
+        }
+        return
+      }
 
-    if (data.plausibility.onTrainConfidence !== 'high') {
-      setPendingJourneyId(data.journeyId)
-      setPlausibilityOpen(true)
-    } else {
-      void navigate(`/journey/${data.journeyId}/alternatives`)
+      if (!data) return
+
+      setJourney(data.journeyId, null)
+
+      if (data.plausibility.onTrainConfidence !== 'high') {
+        setPendingJourneyId(data.journeyId)
+        setPlausibilityOpen(true)
+      } else {
+        void navigate(`/journey/${data.journeyId}/alternatives`)
+      }
+    } catch {
+      setSubmitError(t('start.submitError'))
     }
   }
 
@@ -174,6 +225,24 @@ export function StartScreen() {
       <InstallBanner />
 
       <div className="px-4 pt-2 pb-8 flex flex-col gap-6">
+        {activeJourneyId && (
+          <div className="bg-accent-soft border border-accent rounded-card px-4 py-3 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-2 h-2 rounded-full bg-accent vb-blink flex-shrink-0" />
+              <span className="text-[13.5px] font-semibold text-text-primary truncate">
+                {t('start.resumeTitle')}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void navigate(`/journey/${activeJourneyId}/companion`)}
+              className="text-accent text-[13.5px] font-semibold underline whitespace-nowrap"
+            >
+              {t('start.resumeCta')}
+            </button>
+          </div>
+        )}
+
         <div className="flex flex-col gap-[10px] mt-2">
           <span
             className="inline-flex items-center gap-[6px] self-start
@@ -285,45 +354,58 @@ export function StartScreen() {
                 <input
                   ref={destInputRef}
                   id={destInputId}
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded={dropdownVisible}
+                  aria-controls={listboxId}
+                  aria-activedescendant={
+                    dropdownVisible && activeStationIdx >= 0
+                      ? `${listboxId}-opt-${activeStationIdx}`
+                      : undefined
+                  }
                   aria-label={t('start.destinationField')}
                   type="text"
                   placeholder="Göttingen"
                   className="flex-1 bg-transparent outline-none text-text-primary text-[16px] placeholder:text-text-faint"
+                  onKeyDown={handleStationKeyDown}
                   onChange={(e) => {
                     stationSearch.search(e.target.value)
                     setShowStationDropdown(true)
+                    setActiveStationIdx(-1)
                     form.setValue('destination', undefined as unknown as FormValues['destination'])
                   }}
                 />
               </div>
 
-              {showStationDropdown && stationSearch.stations.length > 0 && (
-                <div
-                  ref={dropdownRef}
-                  role="listbox"
-                  className="absolute top-full left-0 right-0 mt-1 bg-bg-card
-                  rounded-card shadow-lift border border-border-subtle z-10 overflow-hidden"
-                >
-                  {stationSearch.stations.map((s) => (
+              <div
+                ref={dropdownRef}
+                id={listboxId}
+                role="listbox"
+                aria-label="Bahnhofsvorschläge"
+                hidden={!dropdownVisible}
+                className={
+                  dropdownVisible
+                    ? 'absolute top-full left-0 right-0 mt-1 bg-bg-card rounded-card shadow-lift border border-border-subtle z-10 overflow-hidden'
+                    : 'hidden'
+                }
+              >
+                {dropdownVisible &&
+                  stationSearch.stations.map((s, idx) => (
                     <button
                       key={s.id}
+                      id={`${listboxId}-opt-${idx}`}
                       role="option"
-                      aria-selected={false}
+                      aria-selected={idx === activeStationIdx}
                       type="button"
-                      className="w-full text-left px-4 py-3 text-[15px] text-text-primary
-                        hover:bg-bg-subtle border-b border-border-subtle last:border-0"
-                      onClick={() => {
-                        form.setValue('destination', s, { shouldValidate: true })
-                        stationSearch.clear()
-                        setShowStationDropdown(false)
-                        if (destInputRef.current) destInputRef.current.value = s.name
-                      }}
+                      className={`w-full text-left px-4 py-3 text-[15px] text-text-primary border-b border-border-subtle last:border-0 ${
+                        idx === activeStationIdx ? 'bg-bg-subtle' : 'hover:bg-bg-subtle'
+                      }`}
+                      onClick={() => selectStation(s)}
                     >
                       {s.name}
                     </button>
                   ))}
-                </div>
-              )}
+              </div>
 
               {form.formState.errors.destination && (
                 <p className="text-warn text-[12.5px]">
@@ -358,6 +440,15 @@ export function StartScreen() {
             </div>
           </div>
 
+          {submitError && (
+            <div
+              role="alert"
+              className="mt-3 bg-warn-soft border border-warn rounded-card px-3 py-2 text-warn text-[13px] font-medium"
+            >
+              {submitError}
+            </div>
+          )}
+
           <div className="flex flex-col gap-[14px] items-center mt-4">
             <button
               type="submit"
@@ -366,13 +457,6 @@ export function StartScreen() {
                 text-[15px] disabled:opacity-40 active:scale-[0.97] transition-all duration-fast"
             >
               {form.formState.isSubmitting ? '…' : t('start.submitBtn')}
-            </button>
-            <button
-              type="button"
-              disabled
-              className="text-accent text-[14px] opacity-50 cursor-not-allowed"
-            >
-              {t('start.secondaryLink')}
             </button>
           </div>
         </form>

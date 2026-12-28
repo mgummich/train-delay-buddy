@@ -1,0 +1,118 @@
+{
+  "app": {
+    "name": "VerspätungsBegleiter"
+  },
+  "start": {
+    "title": "Arrive earlier — starting from your current train.",
+    "subtitle": "We monitor your connection live and surface faster routes — even with extra transfers.",
+    "infoLine": "Focus: earlier arrival — no ticket sales, not affiliated with DB.",
+    "eyebrow": "Live Rerouting",
+    "trainField": "Train number",
+    "destinationField": "Destination station",
+    "onTrainToggle": "I am aboard this train",
+    "onTrainSub": "Uses your train's next reachable stop as starting point.",
+    "submitBtn": "Find fastest connection now",
+    "secondaryLink": "Enter origin and destination instead",
+    "trainNotFound": "Train not found for today",
+    "noStation": "No station found",
+    "plausibilityTitle": "Are you on this train?",
+    "plausibilityBody": "We could not confirm that this train currently reaches your destination.",
+    "plausibilityConfirm": "Yes, plan route",
+    "plausibilityDeny": "No, I am not on this train",
+    "resumeTitle": "Active journey is being monitored",
+    "resumeCta": "Open Companion →",
+    "submitError": "Could not plan connection — please try again."
+  },
+  "alternatives": {
+    "eyebrow": "Alternatives",
+    "heading": "Faster connections found",
+    "currentTrain": "Your current train is estimated to arrive at {{time}}.",
+    "activeRoute": "Your monitored route → arrival {{time}}.",
+    "footer": "Connections are recalculated every 30 seconds.",
+    "filterBtn": "Filters",
+    "filterReset": "Reset",
+    "recalcBtn": "Recalculate",
+    "selectRoute": "Choose this route",
+    "adoptError": "Could not switch to selected route — please try again.",
+    "monitorCurrentBtn": "Monitor current train in Companion",
+    "empty": {
+      "heading": "No faster connection right now",
+      "body": "Your current train is the fastest option at the moment. Monitoring continues automatically.",
+      "liveBadge": "Live monitoring active",
+      "notifyToggle": "Notify when a faster route appears",
+      "notifySub": "Alert as soon as an earlier arrival becomes possible.",
+      "loosFilters": "Relax filters"
+    }
+  },
+  "companion": {
+    "eyebrow": "Travel Companion",
+    "loadError": "Could not load journey.",
+    "onOriginalRoute": "Current connection · Estimated arrival",
+    "timeGain": "{{minutes}} min faster",
+    "vsOriginal": "than your original train · Arrival {{time}}",
+    "vsSchedule": "Compared to previous route: +{{minutes}} min gain",
+    "jumpToNow": "Now",
+    "jumpToNowLabel": "Jump to current stop",
+    "timeline": "Timeline",
+    "map": "Map",
+    "mapNote": "Schematic overview for orientation. The Timeline shows exact times and transfer buffers.",
+    "transfer": "Transfer · Buffer {{buffer}} min",
+    "transferNext": "Continue on {{train}} from platform {{platform}}.",
+    "transferCritical": "Critical transfer — View alternatives →",
+    "currentLeg": "En route · +{{delay}} min",
+    "destination": "Destination",
+    "boarding": "Boarded",
+    "punctual": "on time",
+    "platform": "Pl {{n}}",
+    "finishBtn": "End journey",
+    "finishError": "Could not end journey — please retry.",
+    "finishConfirm": "End live route monitoring?",
+    "expired": "Your journey has expired.",
+    "expiredCta": "Search new connection",
+    "notMonitored": "This route is not monitored yet.",
+    "stale3": "Possibly outdated",
+    "stale10": "Data outdated – offline?",
+    "nextStep": {
+      "transfer": "Alight in {{station}} ({{minutes}} min buffer). Connect to {{train}} on platform {{platform}} · Buffer {{buffer}} min",
+      "disembark": "Destination reached: {{station}}.",
+      "ride": "Stay aboard until {{station}}."
+    },
+    "status": {
+      "critical": "Critical transfer — View alternatives",
+      "failed": "Route broken — Search new connection"
+    }
+  },
+  "errors": {
+    "offline": "Offline — data from {{time}}",
+    "upstream": "Live data temporarily unavailable — showing last known route",
+    "overloaded": "Server busy — please retry shortly",
+    "rateLimit": "Too many requests — please wait",
+    "unknown": "Something went wrong",
+    "broken": "Connection interrupted",
+    "reload": "Reload",
+    "retry": "Retry"
+  },
+  "settings": {
+    "eyebrow": "Settings",
+    "appearance": "Appearance",
+    "themeSystem": "System",
+    "themeLight": "Light",
+    "themeDark": "Dark",
+    "routing": "Default Search Filters",
+    "dbOnly": "DB trains only",
+    "dbOnlySub": "Exclude Flixtrain and non-DB operators by default.",
+    "maxTransfers": "Maximum transfers",
+    "anyTransfers": "any",
+    "safetyLevel": "Transfer buffer",
+    "safetyAggressive": "Aggressive (3m)",
+    "safetyNormal": "Normal (8m)",
+    "safetyCautious": "Cautious (15m)",
+    "language": "Language",
+    "about": "About VerspätungsBegleiter",
+    "aboutBody": "Real-time rerouting companion for rail journeys. No ticket sales, not affiliated with Deutsche Bahn."
+  },
+  "install": {
+    "ios": "Add to Home Screen for reliable background updates.",
+    "android": "Install app for reliable live updates."
+  }
+}

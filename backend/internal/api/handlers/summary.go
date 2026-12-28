@@ -24,7 +24,7 @@ func NewSummaryHandler(store journey.Store) *SummaryHandler {
 // Get returns the journey summary. Returns 304 when the client ETag matches.
 func (h *SummaryHandler) Get(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	j, err := h.store.Get(r.Context(), id)
+	j, err := resolveJourney(r, h.store, id)
 	if errors.Is(err, journey.ErrNotFound) {
 		problem.Write(w, r, problem.Problem{
 			Type:   "urn:verspbegl:error:journey-not-found",

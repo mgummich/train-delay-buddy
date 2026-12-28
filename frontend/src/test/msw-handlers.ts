@@ -109,6 +109,24 @@ export const defaultHandlers = [
     )
   ),
 
+  // Adopt alternative
+  http.post(`${BASE}/journeys/:id/adopt`, async ({ request }) => {
+    const body = (await request.json().catch(() => ({}))) as { alternativeId?: string }
+    const adoptedId = body.alternativeId ?? DEFAULT_JOURNEY_ID
+    return HttpResponse.json(
+      {
+        journeyId: adoptedId,
+        summary: DEFAULT_SUMMARY,
+        legs: [],
+        stops: [],
+      },
+      {
+        status: 201,
+        headers: { Location: `/v1/journeys/${adoptedId}` },
+      }
+    )
+  }),
+
   // Delete journey
   http.delete(`${BASE}/journeys/:id`, () => new HttpResponse(null, { status: 204 })),
 

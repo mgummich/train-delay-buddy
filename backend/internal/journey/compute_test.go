@@ -76,6 +76,14 @@ func TestComputeStatus(t *testing.T) {
 			legs:   []journey.Leg{leg(t0(0), t0(60*time.Minute), journey.LegStatusCancelled)},
 			wantSt: journey.StatusFailed,
 		},
+		{
+			name: "failed — negative transfer buffer (missed connection)",
+			legs: []journey.Leg{
+				leg(t0(0), t0(65*time.Minute), journey.LegStatusDelayed),
+				leg(t0(60*time.Minute), t0(120*time.Minute), journey.LegStatusPlanned),
+			},
+			wantSt: journey.StatusFailed,
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

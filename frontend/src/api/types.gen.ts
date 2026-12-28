@@ -120,10 +120,37 @@ export interface paths {
     put?: never
     /**
      * Trigger fresh alternative recomputation
-     * @description Triggers a new HAFAS call + BFS routing pass. Returns 202 immediately.
-     *     Client polls GET /alternatives for results.
+     * @description Triggers a new HAFAS call + BFS routing pass. Optionally updates journey filters first.
+     *     Returns 202 immediately. Client polls GET /alternatives for results.
      */
     post: operations['triggerAlternativeComputation']
+    delete?: never
+    options?: never
+    head?: never
+    patch?: never
+    trace?: never
+  }
+  '/journeys/{id}/adopt': {
+    parameters: {
+      query?: never
+      header?: never
+      path: {
+        /**
+         * @description Journey identifier. Format: jrn_<ulid-style>
+         * @example jrn_01j2k3m4n5p6q7r8
+         */
+        id: components['parameters']['JourneyId']
+      }
+      cookie?: never
+    }
+    get?: never
+    put?: never
+    /**
+     * Adopt a candidate alternative as the actively monitored journey
+     * @description Persists the chosen alternative under its journeyId, starts live polling for it,
+     *     terminates the superseded journey, and returns the newly active full journey.
+     */
+    post: operations['adoptAlternative']
     delete?: never
     options?: never
     head?: never
@@ -374,10 +401,13 @@ export interface components {
       delayMinutes?: number | null
       platformPlanned?: string | null
       platformActual?: string | null
+      arrivalPlatformPlanned?: string | null
+      arrivalPlatformActual?: string | null
       /** @enum {string} */
       status: 'planned' | 'running' | 'delayed' | 'cancelled'
       /** @default false */
       isWalkingSegment: boolean
+      stops?: components['schemas']['Stop'][]
     }
     Stop: {
       /** @example 8000294 */
@@ -397,6 +427,12 @@ export interface components {
       platformActual?: string | null
       /** @description Buffer at this stop if a transfer occurs here. */
       transferBufferMinutes?: number | null
+      latitude?: number | null
+      longitude?: number | null
+    }
+    AdoptAlternativeRequest: {
+      /** @description Journey ID of one of the journey's current candidate alternatives. */
+      alternativeId: string
     }
     Alternative: {
       journeyId: string
@@ -744,6 +780,7 @@ export interface operations {
         }
       }
       400: components['responses']['MalformedRequest']
+      404: components['responses']['TrainNotFound']
       409: components['responses']['IdempotencyConflict']
       422: components['responses']['ValidationError']
       429: components['responses']['TooManyRequests']
@@ -1003,7 +1040,13 @@ export interface operations {
       }
       cookie?: never
     }
-    requestBody?: never
+    requestBody?: {
+      content: {
+        'application/json': {
+          filters?: components['schemas']['JourneyFilters']
+        }
+      }
+    }
     responses: {
       /** @description Computation triggered */
       202: {
@@ -1020,8 +1063,59 @@ export interface operations {
           }
         }
       }
+      400: components['responses']['MalformedRequest']
       404: components['responses']['JourneyNotFound']
       429: components['responses']['TooManyRequests']
+      503: components['responses']['ServiceUnavailable']
+    }
+  }
+  adoptAlternative: {
+    parameters: {
+      query?: never
+      header?: {
+        /**
+         * @description UUID v4 device identifier for abuse shaping.
+         *     Generated on first app launch, stored in IndexedDB + localStorage backup.
+         *     Falls back to IP-based rate limiting if absent.
+         *     Not authentication — open API.
+         */
+        'X-Install-Id'?: components['parameters']['InstallId']
+      }
+      path: {
+        /**
+         * @description Journey identifier. Format: jrn_<ulid-style>
+         * @example jrn_01j2k3m4n5p6q7r8
+         */
+        id: components['parameters']['JourneyId']
+      }
+      cookie?: never
+    }
+    requestBody: {
+      content: {
+        'application/json': components['schemas']['AdoptAlternativeRequest']
+      }
+    }
+    responses: {
+      /** @description Alternative adopted and monitoring started */
+      201: {
+        headers: {
+          /** @description /v1/journeys/{adoptedId} */
+          Location?: string
+          'X-RateLimit-Limit': components['headers']['RateLimitLimit']
+          'X-RateLimit-Remaining': components['headers']['RateLimitRemaining']
+          'X-RateLimit-Reset': components['headers']['RateLimitReset']
+          'X-Request-Id': components['headers']['RequestId']
+          [name: string]: unknown
+        }
+        content: {
+          'application/json': components['schemas']['Journey']
+        }
+      }
+      400: components['responses']['MalformedRequest']
+      404: components['responses']['JourneyNotFound']
+      422: components['responses']['ValidationError']
+      429: components['responses']['TooManyRequests']
+      500: components['responses']['InternalError']
       503: components['responses']['ServiceUnavailable']
     }
   }

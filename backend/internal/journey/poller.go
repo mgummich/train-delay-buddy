@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -19,11 +20,14 @@ type TripUpdate struct {
 
 // StopoverUpdate holds per-stop realtime fields for ApplyTripUpdates.
 type StopoverUpdate struct {
-	StationID        string
-	ActualArrival    *time.Time
-	ArrivalDelaySecs *int
-	ArrivalPlatform  *string
-	Cancelled        *bool
+	StationID          string
+	ActualArrival      *time.Time
+	ArrivalDelaySecs   *int
+	ArrivalPlatform    *string
+	ActualDeparture    *time.Time
+	DepartureDelaySecs *int
+	DeparturePlatform  *string
+	Cancelled          *bool
 }
 
 // FetchTripUpdatesFn fetches realtime trip updates for the given legs.
@@ -42,10 +46,36 @@ func SummaryChanged(old, new Summary) bool {
 		old.Status != new.Status ||
 		old.CriticalTransfer != new.CriticalTransfer ||
 		old.AlternativeAvailable != new.AlternativeAvailable ||
-		old.DataConfidence != new.DataConfidence
+		old.DataConfidence != new.DataConfidence ||
+		!nextStepEqual(old.NextStep, new.NextStep)
 }
 
-// ApplyTripUpdates applies realtime HAFAS data to legs.
+func nextStepEqual(a, b *NextStep) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Type == b.Type &&
+		a.StationID == b.StationID &&
+		strPtrEqual(a.TrainNumber, b.TrainNumber) &&
+		strPtrEqual(a.Platform, b.Platform) &&
+		intPtrEqual(a.BufferMinutes, b.BufferMinutes)
+}
+
+func strPtrEqual(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func intPtrEqual(a, b *int) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+// ApplyTripUpdates applies realtime HAFAS data to legs and their intermediate stops.
 // Returns updated legs and whether legs structurally changed (platform or cancellation).
 func ApplyTripUpdates(legs []Leg, updates map[string]TripUpdate) ([]Leg, bool) {
 	out := make([]Leg, len(legs))
@@ -57,33 +87,90 @@ func ApplyTripUpdates(legs []Leg, updates map[string]TripUpdate) ([]Leg, bool) {
 		if !ok || len(leg.Stops) == 0 {
 			continue
 		}
-		destID := leg.Stops[len(leg.Stops)-1].StationID
+
+		stopMap := make(map[string]StopoverUpdate, len(trip.Stopovers))
 		for _, s := range trip.Stopovers {
-			if s.StationID != destID {
+			stopMap[s.StationID] = s
+		}
+
+		stopsCopy := make([]Stop, len(leg.Stops))
+		copy(stopsCopy, leg.Stops)
+		for sIdx := range stopsCopy {
+			su, found := stopMap[stopsCopy[sIdx].StationID]
+			if !found {
 				continue
 			}
-			if s.ActualArrival != nil {
-				out[i].ArrivalTimeActual = s.ActualArrival
+			if su.ActualArrival != nil {
+				stopsCopy[sIdx].ArrivalTimeActual = su.ActualArrival
 			}
-			if s.ArrivalDelaySecs != nil {
-				mins := *s.ArrivalDelaySecs / 60
-				out[i].DelayMinutes = &mins
-				if mins > 0 && out[i].Status == LegStatusRunning {
-					out[i].Status = LegStatusDelayed
-				}
+			if su.ActualDeparture != nil {
+				stopsCopy[sIdx].DepartureTimeActual = su.ActualDeparture
 			}
-			if s.ArrivalPlatform != nil {
-				old := leg.PlatformActual
-				if old == nil || *old != *s.ArrivalPlatform {
-					out[i].PlatformActual = s.ArrivalPlatform
+			if su.ArrivalDelaySecs != nil {
+				mins := *su.ArrivalDelaySecs / 60
+				stopsCopy[sIdx].DelayMinutes = &mins
+			} else if su.DepartureDelaySecs != nil {
+				mins := *su.DepartureDelaySecs / 60
+				stopsCopy[sIdx].DelayMinutes = &mins
+			}
+			if su.DeparturePlatform != nil {
+				stopsCopy[sIdx].PlatformActual = su.DeparturePlatform
+			} else if su.ArrivalPlatform != nil {
+				stopsCopy[sIdx].PlatformActual = su.ArrivalPlatform
+			}
+		}
+		out[i].Stops = stopsCopy
+
+		// Apply origin stopover updates (boarding time, boarding platform, cancellation).
+		origID := stopsCopy[0].StationID
+		if orig, found := stopMap[origID]; found {
+			if orig.ActualDeparture != nil {
+				out[i].DepartureTimeActual = orig.ActualDeparture
+			}
+			if orig.DeparturePlatform != nil {
+				if !strPtrEqual(leg.PlatformActual, orig.DeparturePlatform) {
+					out[i].PlatformActual = orig.DeparturePlatform
 					legsChanged = true
 				}
 			}
-			if s.Cancelled != nil && *s.Cancelled && out[i].Status != LegStatusCancelled {
+			if orig.Cancelled != nil && *orig.Cancelled && out[i].Status != LegStatusCancelled {
 				out[i].Status = LegStatusCancelled
 				legsChanged = true
 			}
-			break
+		}
+
+		// Apply destination stopover updates (arrival time, delay, arrival platform, cancellation).
+		destID := stopsCopy[len(stopsCopy)-1].StationID
+		if dest, found := stopMap[destID]; found {
+			if dest.ActualArrival != nil {
+				out[i].ArrivalTimeActual = dest.ActualArrival
+			}
+			if dest.ArrivalDelaySecs != nil {
+				mins := *dest.ArrivalDelaySecs / 60
+				out[i].DelayMinutes = &mins
+				if mins > 0 && (out[i].Status == LegStatusRunning || out[i].Status == LegStatusPlanned) {
+					out[i].Status = LegStatusDelayed
+				} else if mins <= 0 && out[i].Status == LegStatusDelayed {
+					out[i].Status = LegStatusRunning
+				}
+			}
+			if dest.ArrivalPlatform != nil {
+				if !strPtrEqual(leg.ArrivalPlatformActual, dest.ArrivalPlatform) {
+					out[i].ArrivalPlatformActual = dest.ArrivalPlatform
+					legsChanged = true
+				}
+				// Single-stop or departure-platform-less legs fall back to arrival platform.
+				if len(stopsCopy) == 1 || (out[i].PlatformActual == nil && leg.PlatformActual == nil) {
+					if !strPtrEqual(leg.PlatformActual, dest.ArrivalPlatform) {
+						out[i].PlatformActual = dest.ArrivalPlatform
+						legsChanged = true
+					}
+				}
+			}
+			if dest.Cancelled != nil && *dest.Cancelled && out[i].Status != LegStatusCancelled {
+				out[i].Status = LegStatusCancelled
+				legsChanged = true
+			}
 		}
 	}
 	return out, legsChanged
@@ -193,7 +280,11 @@ func (pm *PollerManager) poll(ctx context.Context, journeyID string) {
 
 	j, err := pm.store.Get(ctx, journeyID)
 	if err != nil {
-		pm.Stop(journeyID)
+		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrTerminated) {
+			pm.Stop(journeyID)
+			return
+		}
+		pm.logger.Warn("transient store.Get error during poll — will retry", "journeyId", journeyID, "error", err)
 		return
 	}
 
@@ -202,30 +293,44 @@ func (pm *PollerManager) poll(ctx context.Context, journeyID string) {
 		return
 	}
 
+	now := time.Now()
 	tripUpdates := pm.fetchUpdates(ctx, j.Legs)
 	updatedLegs, legsChanged := ApplyTripUpdates(j.Legs, tripUpdates)
 
-	newSummary := ComputeSummary(updatedLegs, j.Destination, j.Filters, nil, time.Now())
-	newSummary.DataFetchedAt = time.Now()
+	newSummary := ComputeSummary(updatedLegs, j.Destination, j.Filters, j.OriginalETA, now)
+	if j.PreviousRouteETA != nil {
+		g := int(j.PreviousRouteETA.Sub(newSummary.ETA).Minutes())
+		newSummary.TimeGainVsCurrentRouteMinutes = &g
+	} else {
+		newSummary.TimeGainVsCurrentRouteMinutes = j.Summary.TimeGainVsCurrentRouteMinutes
+	}
+	newSummary.DataFetchedAt = now
 	newSummary.LastUpdatedAt = j.Summary.LastUpdatedAt
 	newSummary.AlternativeAvailable = j.Summary.AlternativeAvailable
 
 	if !SummaryChanged(j.Summary, newSummary) && !legsChanged {
+		// Refresh DataFetchedAt in cache so freshly opened clients don't see false staleness.
+		if touchStore, ok := pm.store.(interface {
+			TouchFetchedAt(context.Context, *Journey, time.Time) error
+		}); ok {
+			_ = touchStore.TouchFetchedAt(ctx, j, now)
+		}
 		return
 	}
-	newSummary.LastUpdatedAt = time.Now()
+	newSummary.LastUpdatedAt = now
 
-	// Compute alternatives before writing so AlternativeAvailable is correct in one write,
-	// avoiding a second UpdateState call for the flag.
+	// Recompute alternatives on degraded, critical, or failed routes before persisting
+	// so AlternativeAvailable is accurate in a single atomic state write.
 	var freshAlts []Alternative
-	if newSummary.Status == StatusCritical || newSummary.CriticalTransfer {
+	recomputed := false
+	if newSummary.Status == StatusCritical || newSummary.Status == StatusFailed || newSummary.CriticalTransfer {
 		freshAlts = pm.recomputeAlts(ctx, j)
-		if len(freshAlts) > 0 {
-			newSummary.AlternativeAvailable = true
-		}
+		recomputed = true
+		newSummary.AlternativeAvailable = len(freshAlts) > 0
 	}
 
-	if err := pm.store.UpdateState(ctx, j, newSummary, updatedLegs, legsChanged); err != nil {
+	// Always persist updatedLegs when state changes so delay deltas on legs and stops stay current.
+	if err := pm.store.UpdateState(ctx, j, newSummary, updatedLegs, true); err != nil {
 		pm.logger.Warn("store.UpdateState failed", "journeyId", journeyID, "error", err)
 		return
 	}
@@ -237,7 +342,10 @@ func (pm *PollerManager) poll(ctx context.Context, journeyID string) {
 		"dataFetchedAt", newSummary.DataFetchedAt,
 	)
 
-	if len(freshAlts) > 0 {
+	if recomputed {
+		if freshAlts == nil {
+			freshAlts = []Alternative{}
+		}
 		if err := pm.store.UpdateAlternatives(ctx, j.ID, freshAlts); err != nil {
 			pm.logger.Warn("store.UpdateAlternatives failed", "journeyId", journeyID, "error", err)
 		}

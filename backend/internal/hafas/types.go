@@ -42,11 +42,18 @@ type HAFASTrip struct {
 	RealtimeDataUpdatedAt *int64          `json:"realtimeDataUpdatedAt"`
 }
 
+// HAFASGeoLocation carries WGS84 coordinates for a stop or station.
+type HAFASGeoLocation struct {
+	Latitude  *float64 `json:"latitude,omitempty"`
+	Longitude *float64 `json:"longitude,omitempty"`
+}
+
 // HAFASPlace is a stop or station reference.
 type HAFASPlace struct {
-	Type string `json:"type"`
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	Type     string            `json:"type"`
+	ID       string            `json:"id"`
+	Name     string            `json:"name"`
+	Location *HAFASGeoLocation `json:"location,omitempty"`
 }
 
 // HAFASLine holds train line / product information.

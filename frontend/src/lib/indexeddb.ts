@@ -9,6 +9,7 @@ export interface JourneyCache {
   journeyId: string
   etag: string | null
   summary: unknown
+  fullJourney?: unknown
   savedAt: string
 }
 
@@ -24,10 +25,47 @@ async function getDB() {
   })
 }
 
-/** Persists the active journey to IndexedDB, stamping the current schema version. */
+/** Persists the active journey to IndexedDB, preserving cached fullJourney legs/stops for the same ID. */
 export async function saveJourney(data: Omit<JourneyCache, 'schemaVersion'>): Promise<void> {
   const db = await getDB()
-  await db.put(JOURNEY_STORE, { ...data, schemaVersion: SCHEMA_VERSION }, ACTIVE_KEY)
+  const existing: JourneyCache | undefined = await db.get(JOURNEY_STORE, ACTIVE_KEY)
+  const preservedFull =
+    data.fullJourney !== undefined
+      ? data.fullJourney
+      : existing?.journeyId === data.journeyId
+        ? existing.fullJourney
+        : undefined
+  await db.put(
+    JOURNEY_STORE,
+    {
+      ...data,
+      ...(preservedFull !== undefined ? { fullJourney: preservedFull } : {}),
+      schemaVersion: SCHEMA_VERSION,
+    },
+    ACTIVE_KEY
+  )
+}
+
+/** Merges the full journey payload (summary + legs + stops) into the IndexedDB offline cache. */
+export async function saveFullJourney(journeyId: string, fullJourney: unknown): Promise<void> {
+  const db = await getDB()
+  const existing: JourneyCache | undefined = await db.get(JOURNEY_STORE, ACTIVE_KEY)
+  const summary =
+    existing?.journeyId === journeyId && existing.summary
+      ? existing.summary
+      : ((fullJourney as { summary?: unknown } | null)?.summary ?? null)
+  await db.put(
+    JOURNEY_STORE,
+    {
+      schemaVersion: SCHEMA_VERSION,
+      journeyId,
+      etag: existing?.journeyId === journeyId ? existing.etag : null,
+      summary,
+      fullJourney,
+      savedAt: new Date().toISOString(),
+    },
+    ACTIVE_KEY
+  )
 }
 
 /**

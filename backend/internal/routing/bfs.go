@@ -3,12 +3,35 @@ package routing
 import (
 	"context"
 	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/sync/errgroup"
 
 	"github.com/verspaetungsbegleiter/backend/internal/hafas"
 	"github.com/verspaetungsbegleiter/backend/internal/journey"
 )
 
-// BFSEngine routes via HAFAS, applying filter + ranking on returned results.
+// maxMidJourneyTransferStops caps parallel HAFAS onward searches from upcoming stops
+// when the passenger is already aboard a running train.
+const maxMidJourneyTransferStops = 3
+
+var majorHubSet = map[string]bool{
+	"8011160": true, // Berlin Hbf
+	"8002549": true, // Hamburg Hbf
+	"8000105": true, // Frankfurt(Main)Hbf
+	"8000261": true, // München Hbf
+	"8000207": true, // Köln Hbf
+	"8000152": true, // Hannover Hbf
+	"8000096": true, // Stuttgart Hbf
+	"8000080": true, // Dortmund Hbf
+	"8000284": true, // Nürnberg Hbf
+	"8010205": true, // Leipzig Hbf
+}
+
+// BFSEngine computes the passenger's reference journey and boardable faster alternatives,
+// scanning upcoming reachable stopovers when the train is already en route.
 type BFSEngine struct {
 	hafas *hafas.Client
 }
@@ -19,108 +42,112 @@ func NewBFSEngine(h *hafas.Client) *BFSEngine {
 }
 
 func (e *BFSEngine) Route(ctx context.Context, req RoutingRequest) (*RoutingResult, error) {
-	date := hafas.BerlinDate(req.DepartureAfter)
+	now := req.DepartureAfter
+	date := hafas.BerlinDate(now)
 
 	// Non-fatal: fromID falls back to req.FromStationID when the trip is not found.
-	// tripErr is kept so plausibility distinguishes an upstream failure (unknown)
-	// from a genuine "train not found".
 	trip, tripErr := e.hafas.SearchTripByLineName(ctx, req.TrainNumber, date)
 
 	fromID := req.FromStationID
-	departureAfter := req.DepartureAfter
+	originDeparture := now
 	if trip != nil {
 		if trip.Origin.ID != "" {
 			fromID = trip.Origin.ID
 		}
-		// Use the trip's actual departure so already-departed trains are still
-		// included in the journeys response (HAFAS filters by departure time).
-		if trip.Departure != nil && trip.Departure.Before(departureAfter) {
-			departureAfter = *trip.Departure
-		} else if len(trip.Stopovers) > 0 {
-			dep := trip.Stopovers[0].PlannedDeparture
-			if dep == nil {
-				dep = trip.Stopovers[0].Departure
-			}
-			if dep != nil && dep.Before(departureAfter) {
-				departureAfter = *dep
-			}
+		if dep := tripFirstDeparture(trip); dep != nil && dep.Before(originDeparture) {
+			originDeparture = *dep
 		}
 	}
 
-	plausibility := computePlausibility(trip, tripErr, req.ToStationID)
+	onTrain := req.IAmOnThisTrain == nil || *req.IAmOnThisTrain
+	plausibility := computePlausibility(trip, tripErr, req.ToStationID, now, onTrain)
 
-	hafasJourneys, err := e.hafas.SearchJourneys(ctx, fromID, req.ToStationID, departureAfter, 10)
-	if err != nil {
-		return nil, err
+	var hafasJourneys []hafas.HAFASJourney
+	if fromID != "" {
+		var err error
+		hafasJourneys, err = e.hafas.SearchJourneys(ctx, fromID, req.ToStationID, originDeparture, 10)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	origIdx := findOriginalIndex(hafasJourneys, req.TrainNumber)
-	if origIdx < 0 {
-		return nil, fmt.Errorf("train %q not found in HAFAS journey results for route %s→%s",
-			req.TrainNumber, fromID, req.ToStationID)
+	var origHAFASJourney hafas.HAFASJourney
+	if origIdx >= 0 {
+		origHAFASJourney = hafasJourneys[origIdx]
+	} else if synth, ok := synthesizeJourneyFromTrip(trip, req.ToStationID); ok {
+		// Delayed trains can drop out of HAFAS's top-10 origin search even when directly serving the destination.
+		origHAFASJourney = synth
+	} else {
+		return nil, fmt.Errorf("%w: train %q not found for route %s→%s",
+			ErrTrainNotFound, req.TrainNumber, fromID, req.ToStationID)
 	}
 
-	toStationName := req.ToStationName
-	if toStationName == "" && trip != nil {
-		for _, s := range trip.Stopovers {
-			if s.Stop.ID == req.ToStationID && s.Stop.Name != "" {
-				toStationName = s.Stop.Name
-				break
-			}
-		}
-	}
+	toStationName := resolveDestinationName(req.ToStationName, req.ToStationID, trip, hafasJourneys)
 
-	if toStationName == "" {
-		for _, hj := range hafasJourneys {
-			for _, leg := range hj.Legs {
-				if leg.Destination.ID == req.ToStationID && leg.Destination.Name != "" {
-					toStationName = leg.Destination.Name
-					break
-				}
-				if leg.Origin.ID == req.ToStationID && leg.Origin.Name != "" {
-					toStationName = leg.Origin.Name
-					break
-				}
-			}
-			if toStationName != "" {
-				break
-			}
-		}
-	}
-
-	now := req.DepartureAfter
 	originalJourney := hafas.MapHAFASJourney(
-		hafasJourneys[origIdx],
+		origHAFASJourney,
 		journey.NewID(), req.InstallID, req.TrainNumber,
 		journey.StationRef{ID: req.ToStationID, Name: toStationName},
 		req.Filters, nil, now,
 	)
 
 	origETA := &originalJourney.Summary.ETA
-	var candidates []journey.Journey
+	alreadyDepartedOrigin := originDeparture.Before(now.Add(-time.Minute)) && onTrain
+
+	rawCandidates := make([]hafas.HAFASJourney, 0, len(hafasJourneys))
 	for i, hj := range hafasJourneys {
-		if i == origIdx {
+		if i == origIdx || len(hj.Legs) == 0 {
 			continue
 		}
-		if req.Filters.DBOnly && !hafas.IsDBOnlyJourney(hj.Legs) {
-			continue
-		}
-		if req.Filters.MaxTransfers != nil {
-			transfers := countTransfers(hj.Legs)
-			if transfers > *req.Filters.MaxTransfers {
+		// Never suggest a train from the origin that has already departed while the user is aboard another train.
+		if alreadyDepartedOrigin {
+			dep := firstNonNilTime(hj.Legs[0].Departure, hj.Legs[0].PlannedDeparture)
+			if dep != nil && dep.Before(now) {
 				continue
 			}
 		}
-		j := hafas.MapHAFASJourney(
+		rawCandidates = append(rawCandidates, hj)
+	}
+
+	// Mid-journey rerouting: scan upcoming reachable stops on the passenger's current train
+	// and stitch the remaining current-train ride with faster onward HAFAS connections.
+	if alreadyDepartedOrigin && len(origHAFASJourney.Legs) > 0 {
+		midCandidates := e.searchMidJourneyTransfers(ctx, origHAFASJourney.Legs[0], req, now)
+		rawCandidates = append(rawCandidates, midCandidates...)
+	}
+
+	seenKeys := make(map[string]bool)
+	var candidates []journey.Journey
+	for _, hj := range rawCandidates {
+		if req.Filters.DBOnly && !hafas.IsDBOnlyJourney(hj.Legs) {
+			continue
+		}
+		if req.Filters.MaxTransfers != nil && countTransfers(hj.Legs) > *req.Filters.MaxTransfers {
+			continue
+		}
+		mapped := hafas.MapHAFASJourney(
 			hj,
 			journey.NewID(), req.InstallID, req.TrainNumber,
 			journey.StationRef{ID: req.ToStationID, Name: toStationName},
 			req.Filters, origETA, now,
 		)
-		candidates = append(candidates, j)
+		// Discard unviable candidates (cancelled leg or negative transfer buffer).
+		if mapped.Summary.Status == journey.StatusFailed {
+			continue
+		}
+		key := candidateSignature(mapped)
+		if seenKeys[key] {
+			continue
+		}
+		seenKeys[key] = true
+		candidates = append(candidates, mapped)
 	}
 
-	candidates = FilterBetterThan(candidates, originalJourney.Summary.ETA)
+	allowRecovery := req.AllowRecovery || originalJourney.Summary.Status == journey.StatusFailed
+	if !allowRecovery {
+		candidates = FilterBetterThan(candidates, originalJourney.Summary.ETA)
+	}
 	Sort(candidates)
 
 	limit := 5
@@ -145,6 +172,204 @@ func (e *BFSEngine) Route(ctx context.Context, req RoutingRequest) (*RoutingResu
 		Alternatives: alts,
 		Plausibility: plausibility,
 	}, nil
+}
+
+// searchMidJourneyTransfers picks up to maxMidJourneyTransferStops upcoming intermediate stops
+// along currentLeg, queries onward HAFAS connections from each, and prepends the partial current leg.
+func (e *BFSEngine) searchMidJourneyTransfers(
+	ctx context.Context,
+	currentLeg hafas.HAFASLeg,
+	req RoutingRequest,
+	now time.Time,
+) []hafas.HAFASJourney {
+	stops := selectUpcomingTransferStops(currentLeg.Stopovers, req.ToStationID, now, maxMidJourneyTransferStops)
+	if len(stops) == 0 {
+		return nil
+	}
+
+	minBuf := time.Duration(journey.SafetyThresholdMinutes(req.Filters.SafetyLevel)) * time.Minute
+
+	var (
+		mu  sync.Mutex
+		out []hafas.HAFASJourney
+	)
+
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(3)
+	for _, ts := range stops {
+		ts := ts
+		g.Go(func() error {
+			arr := firstNonNilTime(ts.stopover.Arrival, ts.stopover.PlannedArrival)
+			if arr == nil {
+				return nil
+			}
+			onward, err := e.hafas.SearchJourneys(gctx, ts.stopover.Stop.ID, req.ToStationID, arr.Add(minBuf), 5)
+			if err != nil || len(onward) == 0 {
+				return nil
+			}
+			prefixLeg := sliceLegToStop(currentLeg, ts.index)
+			normCurrent := hafas.NormalizeTrainNumber(req.TrainNumber)
+
+			var stitched []hafas.HAFASJourney
+			for _, oj := range onward {
+				if len(oj.Legs) == 0 {
+					continue
+				}
+				// Skip onward journeys that merely re-board the exact same train at the transfer stop.
+				if oj.Legs[0].Line != nil && hafas.TrainNumberMatches(oj.Legs[0].Line.Name, normCurrent) {
+					continue
+				}
+				legs := make([]hafas.HAFASLeg, 0, 1+len(oj.Legs))
+				legs = append(legs, prefixLeg)
+				legs = append(legs, oj.Legs...)
+				stitched = append(stitched, hafas.HAFASJourney{Type: "journey", Legs: legs})
+			}
+
+			if len(stitched) > 0 {
+				mu.Lock()
+				out = append(out, stitched...)
+				mu.Unlock()
+			}
+			return nil
+		})
+	}
+	_ = g.Wait()
+	return out
+}
+
+type indexedStopover struct {
+	index    int
+	stopover hafas.HAFASStopover
+}
+
+func selectUpcomingTransferStops(stopovers []hafas.HAFASStopover, destID string, now time.Time, maxStops int) []indexedStopover {
+	var hubs, others []indexedStopover
+	for i, s := range stopovers {
+		if i == 0 || s.Cancelled || s.Stop.ID == "" || s.Stop.ID == destID {
+			continue
+		}
+		arr := firstNonNilTime(s.Arrival, s.PlannedArrival)
+		if arr == nil || arr.Before(now) {
+			continue
+		}
+		item := indexedStopover{index: i, stopover: s}
+		if majorHubSet[s.Stop.ID] {
+			hubs = append(hubs, item)
+		} else {
+			others = append(others, item)
+		}
+	}
+	selected := append(hubs, others...)
+	if len(selected) > maxStops {
+		selected = selected[:maxStops]
+	}
+	return selected
+}
+
+func sliceLegToStop(leg hafas.HAFASLeg, stopIndex int) hafas.HAFASLeg {
+	end := stopoversSlice(leg.Stopovers, stopIndex+1)
+	last := leg.Stopovers[stopIndex]
+	sliced := leg
+	sliced.Destination = last.Stop
+	sliced.PlannedArrival = last.PlannedArrival
+	sliced.Arrival = last.Arrival
+	sliced.ArrivalDelay = last.ArrivalDelay
+	sliced.PlannedArrivalPlatform = last.PlannedArrivalPlatform
+	sliced.ArrivalPlatform = last.ArrivalPlatform
+	sliced.Stopovers = end
+	return sliced
+}
+
+func stopoversSlice(ss []hafas.HAFASStopover, n int) []hafas.HAFASStopover {
+	if n > len(ss) {
+		n = len(ss)
+	}
+	cp := make([]hafas.HAFASStopover, n)
+	copy(cp, ss[:n])
+	return cp
+}
+
+func synthesizeJourneyFromTrip(trip *hafas.HAFASTrip, toStationID string) (hafas.HAFASJourney, bool) {
+	if trip == nil || len(trip.Stopovers) < 2 {
+		return hafas.HAFASJourney{}, false
+	}
+	destIdx := -1
+	for i, s := range trip.Stopovers {
+		if s.Stop.ID == toStationID && i > 0 {
+			destIdx = i
+			break
+		}
+	}
+	if destIdx < 0 {
+		return hafas.HAFASJourney{}, false
+	}
+	first := trip.Stopovers[0]
+	last := trip.Stopovers[destIdx]
+	line := trip.Line
+	tripID := trip.ID
+	leg := hafas.HAFASLeg{
+		Origin:                   first.Stop,
+		Destination:              last.Stop,
+		Departure:                first.Departure,
+		DepartureDelay:           first.DepartureDelay,
+		PlannedDeparture:         first.PlannedDeparture,
+		Arrival:                  last.Arrival,
+		ArrivalDelay:             last.ArrivalDelay,
+		PlannedArrival:           last.PlannedArrival,
+		DeparturePlatform:        first.DeparturePlatform,
+		PlannedDeparturePlatform: first.PlannedDeparturePlatform,
+		ArrivalPlatform:          last.ArrivalPlatform,
+		PlannedArrivalPlatform:   last.PlannedArrivalPlatform,
+		Line:                     &line,
+		TripId:                   &tripID,
+		Stopovers:                stopoversSlice(trip.Stopovers, destIdx+1),
+		Cancelled:                first.Cancelled || last.Cancelled,
+	}
+	return hafas.HAFASJourney{Type: "journey", Legs: []hafas.HAFASLeg{leg}}, true
+}
+
+func tripFirstDeparture(trip *hafas.HAFASTrip) *time.Time {
+	if trip.Departure != nil {
+		return trip.Departure
+	}
+	if len(trip.Stopovers) > 0 {
+		return firstNonNilTime(trip.Stopovers[0].PlannedDeparture, trip.Stopovers[0].Departure)
+	}
+	return nil
+}
+
+func resolveDestinationName(explicit, toStationID string, trip *hafas.HAFASTrip, journeys []hafas.HAFASJourney) string {
+	if explicit != "" {
+		return explicit
+	}
+	if trip != nil {
+		for _, s := range trip.Stopovers {
+			if s.Stop.ID == toStationID && s.Stop.Name != "" {
+				return s.Stop.Name
+			}
+		}
+	}
+	for _, hj := range journeys {
+		for _, leg := range hj.Legs {
+			if leg.Destination.ID == toStationID && leg.Destination.Name != "" {
+				return leg.Destination.Name
+			}
+			if leg.Origin.ID == toStationID && leg.Origin.Name != "" {
+				return leg.Origin.Name
+			}
+		}
+	}
+	return ""
+}
+
+func candidateSignature(j journey.Journey) string {
+	var b strings.Builder
+	for _, l := range j.Legs {
+		b.WriteString(l.VehicleNumber)
+		b.WriteByte('|')
+	}
+	b.WriteString(j.Summary.ETA.UTC().Format(time.RFC3339))
+	return b.String()
 }
 
 func findOriginalIndex(journeys []hafas.HAFASJourney, trainNumber string) int {
@@ -172,7 +397,11 @@ func countTransfers(legs []hafas.HAFASLeg) int {
 	return 0
 }
 
-func computePlausibility(trip *hafas.HAFASTrip, tripErr error, toStationID string) journey.Plausibility {
+func computePlausibility(trip *hafas.HAFASTrip, tripErr error, toStationID string, now time.Time, onTrain bool) journey.Plausibility {
+	if !onTrain {
+		r := "passenger indicated not yet aboard train"
+		return journey.Plausibility{OnTrainConfidence: "high", Reason: &r}
+	}
 	if tripErr != nil {
 		r := "train lookup temporarily unavailable"
 		return journey.Plausibility{OnTrainConfidence: "unknown", Reason: &r}
@@ -187,9 +416,21 @@ func computePlausibility(trip *hafas.HAFASTrip, tripErr error, toStationID strin
 				r := "destination stop is cancelled"
 				return journey.Plausibility{OnTrainConfidence: "low", Reason: &r}
 			}
+			arr := firstNonNilTime(s.Arrival, s.PlannedArrival)
+			if arr != nil && arr.Before(now.Add(-5*time.Minute)) {
+				r := "train has already passed destination"
+				return journey.Plausibility{OnTrainConfidence: "low", Reason: &r}
+			}
 			return journey.Plausibility{OnTrainConfidence: "high"}
 		}
 	}
 	r := "destination is not a stop on this train"
 	return journey.Plausibility{OnTrainConfidence: "low", Reason: &r}
+}
+
+func firstNonNilTime(a, b *time.Time) *time.Time {
+	if a != nil {
+		return a
+	}
+	return b
 }

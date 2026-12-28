@@ -58,6 +58,23 @@ func TestSort_NilBufferLast(t *testing.T) {
 	}
 }
 
+func TestSort_DirectSingleLegBeatsTransferOnETATie(t *testing.T) {
+	eta := time.Date(2026, 6, 10, 17, 0, 0, 0, time.UTC)
+	transfer := journey.Journey{
+		Summary: journey.Summary{ETA: eta, MinTransferBufferMinutes: intPtr(12)},
+		Legs:    []journey.Leg{{LegID: "1"}, {LegID: "2"}},
+	}
+	direct := journey.Journey{
+		Summary: journey.Summary{ETA: eta, MinTransferBufferMinutes: nil},
+		Legs:    []journey.Leg{{LegID: "1"}},
+	}
+	journeys := []journey.Journey{transfer, direct}
+	routing.Sort(journeys)
+	if len(journeys[0].Legs) != 1 {
+		t.Errorf("direct 0-transfer journey should rank ahead of 1-transfer journey on ETA tie")
+	}
+}
+
 func TestFilterBetterThan_OnlyKeepsFasterETAs(t *testing.T) {
 	base := time.Date(2026, 6, 10, 18, 0, 0, 0, time.UTC)
 	reference := base

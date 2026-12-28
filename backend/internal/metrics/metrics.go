@@ -33,4 +33,11 @@ var (
 			Help: "HAFAS circuit breaker state: 0=closed, 1=half-open, 2=open.",
 		},
 	)
+
+	WorkerPoolDroppedTotal = promauto.NewCounter(
+		prometheus.CounterOpts{
+			Name: "worker_pool_dropped_total",
+			Help: "Background tasks rejected because the HAFAS worker pool queue was full.",
+		},
+	)
 )

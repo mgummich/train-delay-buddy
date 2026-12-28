@@ -28,7 +28,7 @@ type legsResponse struct {
 // Get returns legs and stops for the journey timeline. ETag-cached.
 func (h *LegsHandler) Get(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	j, err := h.store.Get(r.Context(), id)
+	j, err := resolveJourney(r, h.store, id)
 	if errors.Is(err, journey.ErrNotFound) {
 		problem.Write(w, r, problem.Problem{
 			Type:   "urn:verspbegl:error:journey-not-found",

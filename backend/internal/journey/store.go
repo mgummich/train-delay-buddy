@@ -37,29 +37,35 @@ type AltsRecord struct {
 // It includes fields that are json:"-" on Journey (excluded from the public API).
 type journeyCacheEntry struct {
 	Journey
-	CacheInstallID    string     `json:"_installId"`
-	CacheETagEpoch    int64      `json:"_etagEpoch"`
-	CacheETagCounter  int        `json:"_etagCounter"`
-	CacheCreatedAt    time.Time  `json:"_createdAt"`
-	CacheTerminatedAt *time.Time `json:"_terminatedAt,omitempty"`
-	CacheLastPolledAt *time.Time `json:"_lastPolledAt,omitempty"`
+	CacheInstallID        string     `json:"_installId"`
+	CacheOriginalETA      *time.Time `json:"_originalEta,omitempty"`
+	CachePreviousRouteETA *time.Time `json:"_previousRouteEta,omitempty"`
+	CacheETagEpoch        int64      `json:"_etagEpoch"`
+	CacheETagCounter      int        `json:"_etagCounter"`
+	CacheCreatedAt        time.Time  `json:"_createdAt"`
+	CacheTerminatedAt     *time.Time `json:"_terminatedAt,omitempty"`
+	CacheLastPolledAt     *time.Time `json:"_lastPolledAt,omitempty"`
 }
 
 func newCacheEntry(j *Journey) journeyCacheEntry {
 	return journeyCacheEntry{
-		Journey:           *j,
-		CacheInstallID:    j.InstallID,
-		CacheETagEpoch:    j.ETagEpoch,
-		CacheETagCounter:  j.ETagCounter,
-		CacheCreatedAt:    j.CreatedAt,
-		CacheTerminatedAt: j.TerminatedAt,
-		CacheLastPolledAt: j.LastPolledAt,
+		Journey:               *j,
+		CacheInstallID:        j.InstallID,
+		CacheOriginalETA:      j.OriginalETA,
+		CachePreviousRouteETA: j.PreviousRouteETA,
+		CacheETagEpoch:        j.ETagEpoch,
+		CacheETagCounter:      j.ETagCounter,
+		CacheCreatedAt:        j.CreatedAt,
+		CacheTerminatedAt:     j.TerminatedAt,
+		CacheLastPolledAt:     j.LastPolledAt,
 	}
 }
 
 func (e journeyCacheEntry) toJourney() *Journey {
 	j := e.Journey
 	j.InstallID = e.CacheInstallID
+	j.OriginalETA = e.CacheOriginalETA
+	j.PreviousRouteETA = e.CachePreviousRouteETA
 	j.ETagEpoch = e.CacheETagEpoch
 	j.ETagCounter = e.CacheETagCounter
 	j.CreatedAt = e.CacheCreatedAt
@@ -171,7 +177,7 @@ func (s *RedisPostgresStore) writeToRedis(ctx context.Context, j *Journey, alts 
 	return err
 }
 
-// Get reads from Redis; on miss or error, reconstructs from Postgres.
+// Get reads from Redis; on miss or error, reconstructs from Postgres and rehydrates Redis.
 func (s *RedisPostgresStore) Get(ctx context.Context, id string) (*Journey, error) {
 	raw, err := s.rdb.Get(ctx, redisKey(id)).Bytes()
 	if err == nil {
@@ -180,8 +186,15 @@ func (s *RedisPostgresStore) Get(ctx context.Context, id string) (*Journey, erro
 			return entry.toJourney(), nil
 		}
 	}
-	// Redis miss or error — reconstruct from Postgres
-	return s.getFromPostgres(ctx, id)
+	// Redis miss or error — reconstruct from Postgres and warm the cache.
+	j, pgErr := s.getFromPostgres(ctx, id)
+	if pgErr != nil {
+		return nil, pgErr
+	}
+	if err := s.writeToRedis(ctx, j, nil); err != nil {
+		s.log.Warn("store.Get: redis rehydration failed (non-fatal)", "error", err, "journeyId", id)
+	}
+	return j, nil
 }
 
 func (s *RedisPostgresStore) getFromPostgres(ctx context.Context, id string) (*Journey, error) {
@@ -221,6 +234,13 @@ func (s *RedisPostgresStore) getFromPostgres(ctx context.Context, id string) (*J
 	if err := json.Unmarshal(filtersJSON, &j.Filters); err != nil {
 		return nil, fmt.Errorf("store.Get: corrupt filters: %w", err)
 	}
+	if j.OriginalETA == nil && !j.Summary.ETA.IsZero() {
+		orig := j.Summary.ETA
+		if j.Summary.TimeGainVsOriginalMinutes != nil {
+			orig = orig.Add(time.Duration(*j.Summary.TimeGainVsOriginalMinutes) * time.Minute)
+		}
+		j.OriginalETA = &orig
+	}
 	return &j, nil
 }
 
@@ -249,14 +269,17 @@ func (s *RedisPostgresStore) UpdateState(ctx context.Context, base *Journey, sum
 	defer cancel()
 
 	var newCounter int
+	var stops []Stop
 	if updateLegs {
+		stops = CollectStopsFromLegs(legs)
 		legsJSON, _ := json.Marshal(legs)
+		stopsJSON, _ := json.Marshal(stops)
 		if err := s.db.QueryRow(wctx, `
-			UPDATE journeys SET summary_json=$1, legs_json=$2,
+			UPDATE journeys SET summary_json=$1, legs_json=$2, stops_json=$3,
 			etag_counter=etag_counter+1, last_polled_at=now()
-			WHERE id=$3 AND terminated_at IS NULL
+			WHERE id=$4 AND terminated_at IS NULL
 			RETURNING etag_counter`,
-			summaryJSON, legsJSON, base.ID).Scan(&newCounter); err != nil {
+			summaryJSON, legsJSON, stopsJSON, base.ID).Scan(&newCounter); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrNotFound
 			}
@@ -281,9 +304,43 @@ func (s *RedisPostgresStore) UpdateState(ctx context.Context, base *Journey, sum
 	updated.Summary = summary
 	if updateLegs {
 		updated.Legs = legs
+		updated.Stops = stops
 	}
 	updated.ETagCounter = newCounter
 	return s.writeToRedis(ctx, &updated, nil)
+}
+
+// TouchFetchedAt updates Summary.DataFetchedAt in Redis without bumping ETag or writing Postgres.
+func (s *RedisPostgresStore) TouchFetchedAt(ctx context.Context, base *Journey, fetchedAt time.Time) error {
+	updated := *base
+	updated.Summary.DataFetchedAt = fetchedAt
+	return s.writeToRedis(ctx, &updated, nil)
+}
+
+// UpdateFilters persists updated journey routing filters to Postgres and Redis.
+func (s *RedisPostgresStore) UpdateFilters(ctx context.Context, base *Journey, filters Filters) (*Journey, error) {
+	filtersJSON, _ := json.Marshal(filters)
+	wctx, cancel := context.WithTimeout(ctx, s.writeTTL)
+	defer cancel()
+
+	var newCounter int
+	if err := s.db.QueryRow(wctx, `
+		UPDATE journeys SET filters_json=$1, etag_counter=etag_counter+1
+		WHERE id=$2 AND terminated_at IS NULL
+		RETURNING etag_counter`,
+		filtersJSON, base.ID).Scan(&newCounter); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("store.UpdateFilters postgres: %w", err)
+	}
+	updated := *base
+	updated.Filters = filters
+	updated.ETagCounter = newCounter
+	if err := s.writeToRedis(ctx, &updated, nil); err != nil {
+		s.log.Warn("store.UpdateFilters: redis write failed (non-fatal)", "error", err, "journeyId", base.ID)
+	}
+	return &updated, nil
 }
 
 // UpdateAlternatives replaces the alternatives and increments the alts counter.

@@ -70,24 +70,25 @@ func (rl *RateLimiter) Cleanup(olderThan time.Duration) {
 	}
 }
 
-// RateLimit returns an HTTP middleware that enforces per-install-id and per-IP limits.
-// installLimiter and ipLimiter satisfy the Limiter interface — pass either the
-// in-memory implementation (single-instance, tests) or the Valkey/Redis-backed
-// one (multi-instance production).
+// RateLimit returns an HTTP middleware that enforces both per-IP and per-install-id limits.
+// Checking the IP limiter first prevents rotating spoofed X-Install-Id headers to bypass
+// abuse limits or exhaust in-memory limiter entries.
 func RateLimit(installLimiter, ipLimiter Limiter, perInstallLimit, perIPLimit int) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			installID := r.Header.Get("X-Install-Id")
+			ip := realIP(r)
+			ipAllowed, ipRemaining := ipLimiter.Allow(r.Context(), ip)
 
-			var allowed bool
-			var limit, remaining int
-			if installID != "" {
-				allowed, remaining = installLimiter.Allow(r.Context(), installID)
+			allowed := ipAllowed
+			limit := perIPLimit
+			remaining := ipRemaining
+
+			installID := r.Header.Get("X-Install-Id")
+			if ipAllowed && installID != "" {
+				instAllowed, instRemaining := installLimiter.Allow(r.Context(), installID)
+				allowed = instAllowed
 				limit = perInstallLimit
-			} else {
-				ip := realIP(r)
-				allowed, remaining = ipLimiter.Allow(r.Context(), ip)
-				limit = perIPLimit
+				remaining = instRemaining
 			}
 
 			reset := nextMinuteUnix()

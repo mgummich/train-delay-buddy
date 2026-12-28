@@ -52,7 +52,11 @@ export function useJourney(journeyId: string, currentEtag?: string | null) {
 
       if (!result) {
         const cached = qc.getQueryData<JourneySummary>(queryKeys.journeySummary(journeyId))
-        if (cached) return cached
+        if (cached) {
+          // A 304 confirms backend reachability and current data validity; refresh dataFetchedAt
+          // so steady on-time journeys do not trigger false "no network" staleness warnings.
+          return { ...cached, dataFetchedAt: new Date().toISOString() }
+        }
         // Stale ETag caused a 304 against an empty cache — clear it so the
         // next poll sends no conditional header and gets a fresh 200.
         useJourneyStore.setState({ etag: null })

@@ -121,23 +121,38 @@ func TestPollerManager_Start_Idempotent(t *testing.T) {
 	}
 }
 
-func TestPollerManager_Poll_StopsWhenStoreGetFails(t *testing.T) {
+func TestPollerManager_Poll_StopsWhenJourneyNotFound(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// store.Get returns error → poll must call Stop and decrement ActiveCount.
-	store := &stubStore{getErr: errors.New("journey not found")}
+	// store.Get returns ErrNotFound → poll must call Stop and decrement ActiveCount.
+	store := &stubStore{getErr: journey.ErrNotFound}
 	pm := newTestPollerManager(ctx, store, 5*time.Millisecond)
 
-	pm.Start("jrn_stop_on_err")
+	pm.Start("jrn_stop_on_not_found")
 
-	// Poll fires, gets error, calls Stop; wait for count to drop back to 0.
 	deadline := time.Now().Add(2 * time.Second)
 	for pm.ActiveCount() != 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	if pm.ActiveCount() != 0 {
-		t.Errorf("ActiveCount = %d after store error; expected poll to self-stop", pm.ActiveCount())
+		t.Errorf("ActiveCount = %d after ErrNotFound; expected poll to self-stop", pm.ActiveCount())
+	}
+}
+
+func TestPollerManager_Poll_SurvivesTransientStoreError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Transient DB/Redis errors must NOT permanently kill the poller goroutine.
+	store := &stubStore{getErr: errors.New("connection reset by peer")}
+	pm := newTestPollerManager(ctx, store, 5*time.Millisecond)
+
+	pm.Start("jrn_transient_err")
+	time.Sleep(25 * time.Millisecond)
+
+	if pm.ActiveCount() != 1 {
+		t.Errorf("ActiveCount = %d after transient error; expected poller to stay alive (1)", pm.ActiveCount())
 	}
 }
 

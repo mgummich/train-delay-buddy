@@ -69,6 +69,7 @@ func NewRouter(deps Deps) http.Handler {
 			r.Get("/journeys/{id}/legs", deps.Legs.Get)
 			r.Get("/journeys/{id}/alternatives", deps.Alternatives.Get)
 			r.Post("/journeys/{id}/alternatives", deps.Alternatives.Trigger)
+			r.Post("/journeys/{id}/adopt", deps.Journeys.Adopt)
 		})
 	})
 
