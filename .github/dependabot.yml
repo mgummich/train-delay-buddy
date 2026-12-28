@@ -63,8 +63,8 @@ updates:
       playwright:
         patterns: ["@playwright/*", "playwright*"]
 
-  # Docs site npm
-  - package-ecosystem: npm
+  # Docs site pip
+  - package-ecosystem: pip
     directory: /website
     schedule:
       interval: weekly
