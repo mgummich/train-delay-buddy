@@ -58,7 +58,7 @@
     "eslint-plugin-react-hooks": "^7.1.1",
     "fake-indexeddb": "^6.2.5",
     "jsdom": "^29.1.1",
-    "lint-staged": "^17.0.7",
+    "lint-staged": "^17.7.1",
     "msw": "^3.0.13",
     "openapi-typescript": "^7.13.0",
     "postcss": "^8.5.28",
