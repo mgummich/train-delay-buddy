@@ -67,7 +67,7 @@ updates:
 
   # Docs site pip
   - package-ecosystem: pip
-    directory: /docs
+    directory: /.github
     schedule:
       interval: weekly
       day: monday

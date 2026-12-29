@@ -50,3 +50,4 @@ build:
 # Verify OpenAPI schema, runnable examples, and internal Markdown links
 docs-check:
 	python3 .github/scripts/docs-check.py
+	for f in examples/*.sh; do bash -n "$f" && bash "$f" --dry-run; done

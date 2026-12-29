@@ -10,7 +10,7 @@ frontend/e2e/node_modules/
 # Build / cache
 frontend/dist/
 frontend/tsconfig.app.tsbuildinfo
-docs/site/
+site/
 
 # Test output
 frontend/e2e/playwright-report/

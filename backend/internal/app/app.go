@@ -38,22 +38,22 @@ const (
 // Run connects backing services, applies migrations, starts background pollers,
 // and serves HTTP until ctx is cancelled.
 func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
-	serverCtx, serverCancel := context.WithCancel(context.Background())
+	serverCtx, serverCancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer serverCancel()
 
-	rdb, err := connectRedis(cfg.RedisURL)
+	rdb, err := connectRedis(ctx, cfg.RedisURL)
 	if err != nil {
 		return fmt.Errorf("redis connect failed: %w", err)
 	}
 	defer rdb.Close()
 
-	db, err := connectDB(context.Background(), cfg)
+	db, err := connectDB(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("postgres connect failed: %w", err)
 	}
 	defer db.Close()
 
-	migrateCtx, migrateCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	migrateCtx, migrateCancel := context.WithTimeout(ctx, 30*time.Second)
 	defer migrateCancel()
 	if err := migrate.Run(migrateCtx, db, cfg.MigrationsDir); err != nil {
 		return fmt.Errorf("migration failed: %w", err)
@@ -114,15 +114,16 @@ func Run(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	}
 
 	done := make(chan struct{})
+	shutdownBaseCtx := context.WithoutCancel(ctx)
 	go func() {
 		<-ctx.Done()
 		logger.Info("shutdown signal received")
 
-		httpCtx, httpCancel := context.WithTimeout(context.Background(), 15*time.Second)
+		httpCtx, httpCancel := context.WithTimeout(shutdownBaseCtx, 15*time.Second)
 		defer httpCancel()
 		_ = srv.Shutdown(httpCtx)
 
-		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		releaseCtx, releaseCancel := context.WithTimeout(shutdownBaseCtx, 3*time.Second)
 		defer releaseCancel()
 		pollerManager.Shutdown(releaseCtx)
 
@@ -329,15 +330,15 @@ func rateLimiterCleanup(ctx context.Context, limiters ...*mw.RateLimiter) {
 	}
 }
 
-func connectRedis(rawURL string) (*redis.Client, error) {
+func connectRedis(ctx context.Context, rawURL string) (*redis.Client, error) {
 	opt, err := redis.ParseURL(rawURL)
 	if err != nil {
 		return nil, err
 	}
 	c := redis.NewClient(opt)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	return c, c.Ping(ctx).Err()
+	return c, c.Ping(pingCtx).Err()
 }
 
 func connectDB(ctx context.Context, cfg config.Config) (*pgxpool.Pool, error) {

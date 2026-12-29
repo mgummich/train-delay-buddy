@@ -2,7 +2,7 @@
 
 Real-time alternative routing companion for delayed Deutsche Bahn rail journeys — structured around the [Diátaxis](https://diataxis.fr/) documentation framework.
 
-> **AI & LLM Index**: Machine-readable table of contents available at [`llms.txt`](llms.txt) and repository coding context in [`../AGENTS.md`](../AGENTS.md).
+> **AI & LLM Index**: Machine-readable table of contents available at [`llms.txt`](llms.txt) and repository coding context in [`AGENTS.md`](https://github.com/mgummich/train-delay-buddy/blob/master/AGENTS.md).
 
 ## Tutorials — Get Running Fast
 

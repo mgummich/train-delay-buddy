@@ -3,11 +3,9 @@ site_description: Real-time alternative routing for Deutsche Bahn journeys
 site_url: https://mgummich.github.io/train-delay-buddy/
 repo_url: https://github.com/mgummich/train-delay-buddy
 edit_uri: edit/master/docs/
-docs_dir: .
-site_dir: site
+docs_dir: ../docs
+site_dir: ../site
 exclude_docs: |
-  mkdocs.yml
-  requirements.txt
   explanation/design-handoff/**
   explanation/design-history/**
   reference/specs/**
