@@ -7,13 +7,13 @@ title: End-to-end tests
 Playwright drives a real browser. All API calls mocked via `page.route()` — **no backend required.** `playwright.config.ts` `webServer` auto-starts `vite preview :4173`.
 
 ```bash
-cd frontend && npm run build              # build once (or after frontend changes)
-cd tests/e2e && npx playwright test       # run suite
-npx playwright test --ui                  # interactive
-npx playwright test --headed              # watch browser
+cd frontend && npm run build                 # build once (or after frontend changes)
+cd frontend/e2e && npx playwright test       # run suite
+npx playwright test --ui                     # interactive
+npx playwright test --headed                 # watch browser
 ```
 
-## Suites (`tests/e2e/`)
+## Suites (`frontend/e2e/`)
 
 | Suite | Covers |
 |-------|--------|
@@ -27,7 +27,7 @@ npx playwright test --headed              # watch browser
 
 ## Architecture
 
-All API calls intercepted by `page.route()` via `MockServer` (`tests/e2e/fixtures/mocks.ts`). No backend/Valkey/Postgres needed — suite is:
+All API calls intercepted by `page.route()` via `MockServer` (`frontend/e2e/fixtures/mocks.ts`). No backend/Valkey/Postgres needed — suite is:
 
 - **Fast** — no HAFAS latency, no Docker startup.
 - **Deterministic** — canned responses.
@@ -61,7 +61,7 @@ Factories (`makeSummary`, `makeTrain`, `makeAlternative`) produce typed payloads
 ```bash
 npx playwright test --ui                                  # interactive
 npx playwright test --headed
-npx playwright test tests/e2e/golden-path.spec.ts         # one spec
+npx playwright test golden-path.spec.ts                   # one spec (from frontend/e2e/)
 npx playwright test -g "switches to faster alternative"   # by title
 npx playwright test --trace on                            # generate trace
 npx playwright show-trace trace.zip                       # view trace

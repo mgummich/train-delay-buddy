@@ -9,14 +9,14 @@ Frontend types generated from `backend/openapi.yaml` via [`openapi-typescript`](
 ## Flow
 
 ```
-backend/openapi.yaml            (committed)
+backend/openapi.yaml                    (committed)
    │
    │ npm run codegen
    ▼
-frontend/src/api/types.gen.ts   (committed)
+frontend/src/internal/api/types.gen.ts  (committed)
    │
    ▼
-frontend/src/api/client.ts      (uses generated types via openapi-fetch)
+frontend/src/internal/api/client.ts     (uses generated types via openapi-fetch)
 ```
 
 `types.gen.ts` is one file with every operation, param, request body, response. **Fully overwritten** each run — never hand-edit.
@@ -43,11 +43,11 @@ Pure doc tweaks (example strings) work without regen — cheap to run anyway.
 ## Workflow
 
 ```bash
-$EDITOR backend/openapi.yaml          # 1. Edit spec
-cd frontend && npm run codegen        # 2. Regenerate
-git diff src/api/types.gen.ts         # 3. Verify diff
-npm run typecheck                     # 4. Update call sites (tsc tells you what broke)
-git add ../backend/openapi.yaml src/api/types.gen.ts
+$EDITOR backend/openapi.yaml                   # 1. Edit spec
+cd frontend && npm run codegen                 # 2. Regenerate
+git diff src/internal/api/types.gen.ts         # 3. Verify diff
+npm run typecheck                              # 4. Update call sites (tsc tells you what broke)
+git add ../backend/openapi.yaml src/internal/api/types.gen.ts
 git commit -m "feat(api): add Idempotency-Key support to POST /v1/journeys"
 ```
 
@@ -61,7 +61,7 @@ git commit -m "feat(api): add Idempotency-Key support to POST /v1/journeys"
 
 ## Typed client
 
-`src/api/client.ts` wraps `openapi-fetch` with:
+`src/internal/api/client.ts` wraps `openapi-fetch` with:
 
 - `X-Install-Id` injection per request.
 - Custom error mapper: RFC 7807 problem → typed `ApiError` exceptions.
@@ -85,7 +85,7 @@ Path strings type-safe — refuses to compile for endpoints not in `types.gen.ts
 
 ## Runtime validation
 
-Static types describe shape, not what the server actually returned. `src/api/validation.ts` has Zod schemas per UI-bound endpoint. Hooks `schema.parse(data)` before return — catches:
+Static types describe shape, not what the server actually returned. `src/internal/api/validation.ts` has Zod schemas per UI-bound endpoint. Hooks validate responses via `safeParse` before returning data — catches:
 
 - Backend regression shipped without OpenAPI update.
 - SW serving corrupted cache.
@@ -100,8 +100,8 @@ Failures → `ZodError` (single failure mode, debuggable, clean in React error b
 ```bash
 cd frontend
 npm run codegen
-git diff src/api/types.gen.ts   # review delta
-npm run typecheck               # catch breakages
+git diff src/internal/api/types.gen.ts   # review delta
+npm run typecheck                        # catch breakages
 ```
 
 Many TS errors → adapter changes in `client.ts` may be needed.

@@ -45,6 +45,14 @@ updates:
         patterns: ["vitest*", "@vitest/*", "msw*", "@testing-library/*"]
       size-limit:
         patterns: ["size-limit*", "@size-limit/*"]
+      eslint:
+        patterns: ["eslint", "@eslint/*", "@typescript-eslint/*", "eslint-plugin-*"]
+    ignore:
+      # eslint-plugin-jsx-a11y 6.10.2 only supports eslint <= 9.
+      - dependency-name: "eslint"
+        versions: [">= 10.0.0"]
+      - dependency-name: "@eslint/js"
+        versions: [">= 10.0.0"]
 
   # E2E tests npm
   - package-ecosystem: npm

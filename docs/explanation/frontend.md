@@ -10,23 +10,25 @@ React 19 + TypeScript SPA, Vite 8, installable PWA via `vite-plugin-pwa` (Workbo
 
 ```
 frontend/src/
-├── api/
-│   ├── client.ts          # openapi-fetch + X-Install-Id middleware
-│   ├── types.gen.ts       # generated from backend/openapi.yaml (DO NOT EDIT)
-│   └── validation.ts      # Zod runtime guards
-├── components/            # UI primitives
-├── hooks/                 # TanStack Query hooks per resource
-├── i18n/                  # i18next + de.json
-├── lib/
-│   ├── datetime.ts        # UTC ISO → Europe/Berlin
-│   ├── indexeddb.ts       # offline persistence (idb wrapper)
-│   ├── installId.ts       # device UUID (IDB primary, localStorage fallback)
-│   └── queryClient.ts     # TanStack Query client + key factories
-├── mocks/                 # MSW handlers — tests AND dev (?mock=1)
-├── router.tsx             # React Router 6.4 + loader-based priming
-├── screens/               # full-page components (one per route)
-├── store/                 # Zustand stores
-└── test/                  # shared test setup
+├── index.ts                     # narrow public barrel enforced via package.json "exports"
+├── router.tsx                   # React Router loaders + route table
+├── start/                       # StartScreen, train validation, station search, install banner
+├── alternatives/                # AlternativesScreen, ranked cards, FilterRow, FilterSheet
+├── companion/                   # CompanionScreen, SummaryHeader, Timeline, MapView, alerts, useJourney
+├── settings/                    # SettingsScreen (theme, default filters, alerts, DE/EN switcher)
+└── internal/                    # private boundary (excluded from package.json "exports")
+    ├── api/
+    │   ├── client.ts            # openapi-fetch + X-Install-Id middleware
+    │   ├── types.gen.ts         # generated from backend/openapi.yaml (DO NOT EDIT)
+    │   └── validation.ts        # Zod runtime guards
+    ├── components/              # shared AppBar, ErrorBanner, Skeleton, UI primitives
+    ├── i18n/                    # i18next + de.json + en.json
+    ├── lib/                     # datetime (UTC → Europe/Berlin), installId, queryClient
+    ├── mocks/                   # MSW browser mode (?mock=1)
+    ├── offline/                 # IndexedDB wrapper + offline fallback loader
+    ├── store/                   # Zustand stores (journey pointer, install ID, UI preferences)
+    ├── styles/                  # CSS design tokens
+    └── test/                    # shared Vitest setup, MSW server, render wrapper, factories
 ```
 
 ## State management
@@ -71,33 +73,33 @@ When `<CompanionScreen>` mounts, data is cached and renders synchronously.
 ## End-to-end type safety
 
 ```
-backend/openapi.yaml   ← source of truth
+backend/openapi.yaml                    ← source of truth
    │  npm run codegen  (openapi-typescript)
    ▼
-frontend/src/api/types.gen.ts   ← auto-generated, do not edit
+frontend/src/internal/api/types.gen.ts  ← auto-generated, do not edit
    │
    ▼
-api/client.ts   ← openapi-fetch typed client; all paths statically checked
+internal/api/client.ts                  ← openapi-fetch typed client; all paths statically checked
    │
    ▼
-hooks/useJourneyFull.ts   ← TanStack Query, fully typed
+companion/useJourneyFull.ts             ← TanStack Query, fully typed
    │
    ▼
-screens/CompanionScreen.tsx
+companion/CompanionScreen.tsx
 ```
 
 CI `npm run codegen:check` fails on drift. Cannot ship a frontend whose types diverge from the spec.
 
 ## Boundary validation
 
-OpenAPI types describe shape, not runtime correctness. `src/api/validation.ts` has Zod schemas per endpoint that flow into UI logic. Hooks call `safeParse(schema, data)` at the fetch boundary to catch:
+OpenAPI types describe shape, not runtime correctness. `src/internal/api/validation.ts` has Zod schemas per endpoint that flow into UI logic. Hooks call `safeParse(schema, data)` at the fetch boundary to catch:
 
 - Backend regressions shipped without OpenAPI update.
 - Service Worker serving corrupted cache.
 
 `safeParse` **never throws.** On a schema mismatch it logs `[API schema drift]` with the Zod issues and returns the raw data unchanged. Crashing a live journey mid-trip is worse than rendering a slightly wrong field, so drift degrades instead of failing.
 
-The consequence is that the `JourneySummary` return type is a deliberate lie on the failure path — a field the type promises may be absent at runtime. **Render paths must therefore tolerate garbage rather than trust the type.** `lib/datetime.ts` is where that is absorbed:
+The consequence is that the `JourneySummary` return type is a deliberate lie on the failure path — a field the type promises may be absent at runtime. **Render paths must therefore tolerate garbage rather than trust the type.** `internal/lib/datetime.ts` is where that is absorbed:
 
 | Function | Malformed input | Why |
 |----------|-----------------|-----|
@@ -108,12 +110,12 @@ Validate at each boundary a value actually crosses — which is not the same as 
 
 ## Error handling + retry
 
-Every hook throws through `apiError(response, error)` in `src/api/client.ts`, which stamps two fields onto the throwable:
+Every hook throws through `apiError(response, error)` in `src/internal/api/client.ts`, which stamps two fields onto the throwable:
 
 - `status` — from the `Response`, not the body. A non-JSON upstream failure (nginx 502/504 HTML) leaves openapi-fetch's `error` undefined, so hooks gate on `!response.ok`, never on `if (error)`. Gating on `error` would resolve the query with `undefined` data instead of failing.
 - `retryAfter` — parsed from the `Retry-After` header, which is unreachable once the body has been read off the `Response`. Only the HTTP-delay-seconds form is supported; the HTTP-date form yields `undefined` rather than `NaN`.
 
-`lib/queryClient.ts` reads both back:
+`internal/lib/queryClient.ts` reads both back:
 
 | Error | Retry? | Delay |
 |-------|--------|-------|
@@ -125,7 +127,7 @@ The backend rate limiter sends `Retry-After: 30`, so a throttled client backs of
 
 ## Install ID
 
-`X-Install-Id` identifies the device for rate-limit + ownership. `lib/installId.ts`:
+`X-Install-Id` identifies the device for rate-limit + ownership. `internal/lib/installId.ts`:
 
 1. Read IDB store `install`.
 2. Fall back to `localStorage` (legacy or Safari Private Browsing).
@@ -135,7 +137,7 @@ Survives Safari's "clear website data" most of the time — abuse-shaping, not s
 
 ## i18next
 
-Bundled: `de` (default), `en` (fallback). `src/i18n/de.json` working copy. Keys by feature path (`screens.start.title`). Synchronous load — no Suspense needed.
+Bundled: `de` (default), `en` (English). `src/internal/i18n/de.json` and `src/internal/i18n/en.json` carry full feature-scoped translations. Synchronous load — no Suspense needed.
 
 ## PWA layer
 

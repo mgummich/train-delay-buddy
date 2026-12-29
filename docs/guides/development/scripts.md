@@ -4,7 +4,20 @@ title: Scripts reference
 
 # Scripts reference
 
-Every npm + Go command, by goal.
+Every `just`, npm, Go, Docker, and MkDocs command, by goal.
+
+## Task runner (`justfile` at repo root)
+
+| Recipe | Purpose |
+|--------|---------|
+| `just setup` | Install Go, frontend, and E2E dependencies + configure `.github/hooks` |
+| `just dev` | Start full Docker Compose dev stack (`:5173` HMR + `:8080` API) |
+| `just fmt` | Auto-format Go (`gofmt`) and TS/CSS/JSON (`eslint --fix` + `prettier`) |
+| `just lint` | Static analysis, OpenAPI drift check, ESLint/Prettier check, `tsc -b` |
+| `just test` | Go `-race` tests + Vitest unit suite |
+| `just check` | Full local CI gate (`fmt-check` + `lint` + `test` + `docs-check`) |
+| `just build` | Compile Go server + Vite PWA bundle + verify `<200 KB` gzip budget |
+| `just docs-check` | Verify Markdown links, `backend/openapi.yaml`, and `examples/*.sh` |
 
 ## Frontend (`cd frontend`)
 
@@ -20,7 +33,7 @@ Every npm + Go command, by goal.
 | `npm run test:watch` | Vitest watch |
 | `npm run test:coverage` | Vitest + coverage → `coverage/` |
 | `npm run test:e2e` | Playwright (needs `docker compose up`) |
-| `npm run codegen` | Regenerate `src/api/types.gen.ts` from `../backend/openapi.yaml` |
+| `npm run codegen` | Regenerate `src/internal/api/types.gen.ts` from `../backend/openapi.yaml` |
 | `npm run codegen:check` | Verify generated types vs. spec (CI uses) |
 | `npm run size-limit` | Check bundle vs. configured limits |
 
@@ -35,7 +48,7 @@ Every npm + Go command, by goal.
 
     `typecheck` was `tsc --noEmit` and therefore could never fail — a type error reached CI green and was caught only by `npm run build` in the `e2e` job. It is now `tsc -b --force`, the same check `build` performs, minus the Vite bundling step. `--force` skips the `.tsbuildinfo` cache so CI always checks the real tree.
 
-    If you add a project reference, the same trap applies to any new script: reach for `tsc -b`, not `tsc --noEmit`. `tests/e2e` and `website` use plain `include`-based configs with no references, so `tsc --noEmit` is correct there.
+    If you add a project reference, the same trap applies to any new script: reach for `tsc -b`, not `tsc --noEmit`. `frontend/e2e` uses a plain `include`-based config with no references, so `tsc --noEmit` is correct there.
 
 ## Backend (`cd backend`)
 
@@ -67,16 +80,14 @@ Every npm + Go command, by goal.
 | `docker compose exec postgres psql -U vbb vbb` | psql |
 | `docker compose config --quiet` | Validate merged config |
 
-## Docs (`cd website`)
+## Docs (MkDocs Material)
 
 | Command | Purpose |
 |---------|---------|
-| `npm install` | Install deps |
-| `npm run start` | Local server + hot reload |
-| `npm run build` | Static → `website/build/` |
-| `npm run serve` | Serve static locally |
-| `npm run typecheck` | Type-check config + components |
-| `npm run prepare-assets` | Copy screenshots to `static/img/screenshots/` |
+| `pip install -r .github/requirements.txt` | Install MkDocs Material dependencies |
+| `mkdocs serve -f .github/mkdocs.yml` | Local live-reload preview (`:8000`) |
+| `mkdocs build --strict -f .github/mkdocs.yml` | Static build → `site/` (strict link/nav validation) |
+| `python3 .github/scripts/docs-check.py` | Zero-dep Markdown link + OpenAPI contract check |
 
 ## One-liners
 
