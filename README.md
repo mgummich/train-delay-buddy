@@ -1,131 +1,108 @@
-# Verspätungs-Begleiter
-
 <div align="center">
 
-![Go](https://img.shields.io/badge/Go-1.25-00ADD8?logo=go&logoColor=white)
-![Node](https://img.shields.io/badge/Node-22-339933?logo=node.js&logoColor=white)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-18-336791?logo=postgresql&logoColor=white)
-![Valkey](https://img.shields.io/badge/Valkey-9.1-B5C2FF?logo=redis&logoColor=white)
-![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
-![License](https://img.shields.io/badge/license-MIT-22c55e)
-![PWA](https://img.shields.io/badge/PWA-installable-5A0FC8?logo=pwa)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo-light.svg" />
+  <img alt="Verspätungs-Begleiter" src="docs/assets/logo-light.svg" width="400" height="65" />
+</picture>
 
-**Real-time alternative routing for Deutsche Bahn journeys.**
-Enter train + destination — app monitors the connection live and surfaces faster alternatives as delays emerge.
+<p><strong>Real-time alternative routing companion for delayed Deutsche Bahn rail journeys — starting from the train you are already on.</strong></p>
 
-> **Not affiliated with Deutsche Bahn.** Uses a self-hosted [`db-vendo-client`](https://github.com/public-transport/db-vendo-client) HAFAS sidecar for realtime data.
+<p>
+  <a href="https://github.com/mgummich/train-delay-buddy/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/mgummich/train-delay-buddy/ci.yml?branch=master&style=flat-square&label=CI" alt="CI Status" /></a>
+  <img src="https://img.shields.io/badge/Go-1.26-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.26" />
+  <img src="https://img.shields.io/badge/PWA_Bundle-188_kB_gzip-0d9488?style=flat-square" alt="PWA Bundle 188 kB gzipped" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-22c55e?style=flat-square" alt="MIT License" /></a>
+</p>
 
-📖 **Full documentation:** [https://mgummich.github.io/train-delay-buddy/](https://mgummich.github.io/train-delay-buddy/)
+<p>
+  <a href="#quick-install">Quickstart</a> ·
+  <a href="docs/index.md">Docs</a> ·
+  <a href="https://mgummich.github.io/train-delay-buddy/">Live Docs Site</a> ·
+  <a href="docs/explanation/architecture.md">Architecture</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
+
+<table>
+  <tr>
+    <th align="center">1. Enter Active Train</th>
+    <th align="center">2. Ranked Faster Routes</th>
+    <th align="center">3. Live Travel Companion</th>
+  </tr>
+  <tr>
+    <td><img src="docs/assets/screenshots/1-start.png" alt="Start screen" width="240" /></td>
+    <td><img src="docs/assets/screenshots/2-alternativen.png" alt="Alternatives screen" width="240" /></td>
+    <td><img src="docs/assets/screenshots/3-reisebegleiter-timeline.png" alt="Companion timeline" width="240" /></td>
+  </tr>
+</table>
 
 </div>
+
+> [!NOTE]
+> **Independent Open-Source Companion**: Not affiliated with Deutsche Bahn and sells no tickets. Realtime timetable data is queried through a self-hosted [`db-vendo-client`](https://github.com/public-transport/db-vendo-client) HAFAS sidecar.
 
 ---
 
-## What it does
-
-1. Enter a train (e.g. `ICE 123`) + destination.
-2. Backend polls HAFAS every 30 s for realtime updates on every leg.
-3. BFS routing engine reruns in background, computes earlier-arriving alternatives.
-4. Frontend shows ranked alternatives with time gain, transfer buffer, risk badges.
-5. Tap an alternative → poller follows the new route.
-6. Install as PWA for offline + home-screen access.
-
-## Screenshots
-
-<div align="center">
-
-| Start | Alternatives | Companion timeline |
-|:---:|:---:|:---:|
-| ![Start screen](design_handoff_verspaetungsbegleiter/screenshots/1-start.png) | ![Alternatives](design_handoff_verspaetungsbegleiter/screenshots/2-alternativen.png) | ![Timeline](design_handoff_verspaetungsbegleiter/screenshots/3-reisebegleiter-timeline.png) |
-
-| Filter sheet | Empty state | Dark mode |
-|:---:|:---:|:---:|
-| ![Filter](design_handoff_verspaetungsbegleiter/screenshots/5-filter-sheet.png) | ![Leer](design_handoff_verspaetungsbegleiter/screenshots/9-leer-zustand.png) | ![Dark](design_handoff_verspaetungsbegleiter/screenshots/10-darkmode-beispiel.png) |
-
-</div>
-
-More screens: [`design_handoff_verspaetungsbegleiter/screenshots/`](design_handoff_verspaetungsbegleiter/screenshots/).
-
-## Stack
-
-| Layer | Tech |
-|-------|------|
-| Backend | Go 1.25 — chi, pgx/v5, go-redis, Prometheus |
-| Frontend | React 19, TypeScript, Vite 8, TanStack Query, Zustand, Tailwind, shadcn/ui |
-| Database | PostgreSQL 18 |
-| Cache | Valkey 9.1 (BSD Redis fork, volatile-LRU, 256 MB cap) |
-| Reverse proxy | Nginx (prod) |
-| Containers | Docker + Compose |
-| External data | `db-vendo-client` sidecar — self-hosted HAFAS for DB realtime |
-| PWA | vite-plugin-pwa + Workbox, installable iOS + Android |
-
-## Quick start
+## Quick Install
 
 ```bash
-git clone git@github.com:mgummich/train-delay-buddy.git verspaetungs-begleiter
-cd verspaetungs-begleiter
-cp .env.example .env          # set POSTGRES_PASSWORD
-docker compose up -d
-docker compose logs -f        # wait until healthy (~20 s first run)
+git clone https://github.com/mgummich/train-delay-buddy.git && cd train-delay-buddy
+cp .env.example .env && POSTGRES_PASSWORD=localdev docker compose up -d
 ```
 
-| URL | Service |
-|-----|---------|
-| `http://localhost:5173` | Frontend (Vite + HMR) |
-| `http://localhost:8080` | Backend API |
-| `http://localhost` | Full app via Nginx |
-| `http://localhost:8080/readyz` | Health — Valkey / Postgres / HAFAS |
+Open `http://localhost` (production Nginx proxy) or `http://localhost:5173` (Vite HMR dev server). Check dependency readiness at `http://localhost:8080/readyz`.
 
-Full setup, env vars, local-without-Docker, IDE debug → [Getting started](https://mgummich.github.io/train-delay-buddy/getting-started/quick-start-docker).
+## Minimal Working Example
 
-## Project structure
-
-```
-verspaetungs-begleiter/
-├── backend/         # Go binary (cmd/server + internal/{api,journey,hafas,routing,…})
-├── frontend/        # React 19 + Vite SPA / PWA
-├── tests/e2e/       # Playwright suites
-├── nginx/           # Reverse proxy + security headers + SPA fallback
-├── website/         # MkDocs Material documentation site
-├── docs/            # Specs
-└── docker-compose.{yml,override.yml}
-```
-
-Detail in [Architecture overview](https://mgummich.github.io/train-delay-buddy/architecture/overview).
-
-## Local checks
-
-`.husky/pre-commit` gates staged files only — `lint-staged` for `frontend/`, `gofmt` for `backend/**.go`. Both are also hard CI gates, so run the full set before pushing:
+Create a monitored journey, inspect ranked faster alternatives, and poll live ETag-cached status over REST:
 
 ```bash
-(cd backend  && go vet ./... && test -z "$(gofmt -l .)" && CGO_ENABLED=1 go test -race ./...)
-(cd frontend && npm run codegen:check && npm run lint && npm run typecheck && npm run test)
-docker compose config --quiet          # verifies container hardening intact
+INSTALL_ID="550e8400-e29b-41d4-a716-446655440000"
+
+# 1. Start monitoring ICE 123 toward Frankfurt (Main) Hbf (8000105)
+JOURNEY_ID=$(curl -fsS -X POST http://localhost:8080/v1/journeys \
+  -H "Content-Type: application/json" \
+  -H "X-Install-Id: $INSTALL_ID" \
+  -d '{"trainNumber":"ICE 123","destination":"8000105","iAmOnThisTrain":true}' \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["journeyId"])')
+
+# 2. Poll compact live summary (supports If-None-Match -> 304 Not Modified)
+curl -fsS -H "X-Install-Id: $INSTALL_ID" \
+  "http://localhost:8080/v1/journeys/$JOURNEY_ID/summary"
 ```
 
-Full list → [CI/CD](https://mgummich.github.io/train-delay-buddy/operations/ci-cd).
+## Key Features
 
-## Documentation
+- **Mid-Journey BFS Rerouting**: Scans upcoming reachable transfer hubs along your running train, filters out already-departed connections, and switches automatically to recovery mode when a leg is cancelled or a connection is missed.
+- **Zero-Account Privacy & Ownership**: Scopes journeys to a local device UUID (`X-Install-Id`) returning `404` on mismatches, backed by IP-first Valkey rate limiting.
+- **Multi-Replica Leased Polling**: Coordinates 30-second HAFAS trip pollers across stateless Go replicas with atomic Lua Valkey leases and automatic crash/rolling-deploy failover.
+- **Lossless Dual Persistence**: Combines PostgreSQL 18 (`fillfactor=70` HOT updates) for durable journeys, baseline ETAs, and alternatives with Valkey 9.1 ETag caching (`304 Not Modified`).
+- **Offline-Hydrated 188 kB PWA**: Installable React 19 + Workbox PWA with IndexedDB full-journey hydration, opt-in live disruption/platform-change alerts, dark/light themes, and full DE/EN localization.
 
-The MkDocs Material site at [mgummich.github.io/train-delay-buddy](https://mgummich.github.io/train-delay-buddy/) is the single source of truth for:
-
-- [Getting started](https://mgummich.github.io/train-delay-buddy/getting-started/quick-start-docker) — Docker quick-start, local dev, prerequisites
-- [Architecture](https://mgummich.github.io/train-delay-buddy/architecture/overview) — backend, frontend, data flow, caching
-- [Configuration](https://mgummich.github.io/train-delay-buddy/configuration/environment-variables) — every env var, Compose layout
-- [API reference](https://mgummich.github.io/train-delay-buddy/api/reference) — endpoints, conventions, OpenAPI
-- [Database](https://mgummich.github.io/train-delay-buddy/database) — schema, migrations, queries
-- [Testing](https://mgummich.github.io/train-delay-buddy/testing/concept) — unit, E2E, performance
-- [Operations](https://mgummich.github.io/train-delay-buddy/operations/deployment) — prod deploy, monitoring, CI/CD
-- [Troubleshooting](https://mgummich.github.io/train-delay-buddy/troubleshooting) — every failure mode hit
-- [Contributing](https://mgummich.github.io/train-delay-buddy/contributing)
-
-Build the docs locally:
+<details>
+<summary><strong>Developer Tasks (<code>justfile</code>) &amp; Stack Reference</strong></summary>
 
 ```bash
-pip install -r website/requirements.txt
-mkdocs serve -f website/mkdocs.yml
+just setup        # Install npm/Go dependencies and enable .github/hooks/pre-commit
+just check        # Run gofmt, go vet, OpenAPI drift check, ESLint, tsc, -race/Vitest suites, docs-check
+just build        # Build Go server binary + Vite PWA bundle and enforce <200 KB gzip budget
+just dev          # Launch full Docker Compose stack with hot reload
 ```
 
-## License
+| Layer | Technology |
+| --- | --- |
+| Backend | Go `1.26` (`chi/v5`, `pgx/v5`, `go-redis/v9`, `kin-openapi`, Prometheus) |
+| Frontend | React `19.3`, TypeScript `5.9`, Vite `8.4`, TanStack Query `5`, Zustand `5`, Tailwind `4.3` |
+| Data & Proxy | PostgreSQL `18.4`, Valkey `9.1`, `db-vendo-client` HAFAS sidecar, unprivileged Nginx `1.31.11` |
 
-MIT.
+</details>
+
+## Documentation & AI Context
+
+- **Documentation Hub**: [`docs/index.md`](docs/index.md) ([Tutorials](docs/tutorials/getting-started.md) · [How-To Guides](docs/guides/usage/app-walkthrough.md) · [API Reference](docs/reference/api/reference.md) · [Architecture](docs/explanation/architecture.md) · [ADRs](docs/adr/0001-current-architecture.md))
+- **Runnable Samples**: [`examples/`](examples/README.md) ([`journey-lifecycle.sh`](examples/journey-lifecycle.sh) · [`k6-journey-load.js`](examples/k6-journey-load.js))
+- **AI / LLM Context**: [`AGENTS.md`](AGENTS.md) & [`docs/llms.txt`](docs/llms.txt)
+
+## Governance & License
+
+Contributions and security reports follow [`.github/CONTRIBUTING.md`](.github/CONTRIBUTING.md) and [`.github/SECURITY.md`](.github/SECURITY.md). Licensed under the [MIT License](LICENSE).

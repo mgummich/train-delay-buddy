@@ -38,7 +38,8 @@ services:
       - RATE_LIMIT_PER_INSTALL=1000
       - HAFAS_REQUEST_TIMEOUT=20s
     depends_on:
-      - hafas-proxy
+      hafas-proxy:
+        condition: service_healthy
     deploy:
       resources: {}
 

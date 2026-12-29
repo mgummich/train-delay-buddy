@@ -1,0 +1,25 @@
+name: Bug Report
+description: Report a routing, realtime polling, or PWA UI defect
+labels: ["bug"]
+body:
+  - type: input
+    id: summary
+    attributes:
+      label: Component & symptom
+      placeholder: "POST /v1/journeys returns 503 when hub departure scan times out"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Enter train `ICE ...` and destination `...`
+        2. Tap ...
+    validations:
+      required: true
+  - type: input
+    id: request_id
+    attributes:
+      label: X-Request-Id / Environment
+      placeholder: "req_... · Chrome 135 / iOS 19 / Docker Compose"

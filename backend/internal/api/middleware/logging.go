@@ -3,7 +3,12 @@ package middleware
 import (
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/verspaetungsbegleiter/backend/internal/metrics"
 )
 
 func Logging(logger *slog.Logger) func(http.Handler) http.Handler {
@@ -12,11 +17,22 @@ func Logging(logger *slog.Logger) func(http.Handler) http.Handler {
 			start := time.Now()
 			rw := &statusWriter{ResponseWriter: w, code: http.StatusOK}
 			next.ServeHTTP(rw, r)
+
+			elapsed := time.Since(start)
+			route := "unmatched"
+			if rctx := chi.RouteContext(r.Context()); rctx != nil {
+				if pat := rctx.RoutePattern(); pat != "" {
+					route = pat
+				}
+			}
+			metrics.HTTPRequestsTotal.WithLabelValues(r.Method, route, strconv.Itoa(rw.code)).Inc()
+			metrics.HTTPRequestDurationSeconds.WithLabelValues(r.Method, route).Observe(elapsed.Seconds())
+
 			logger.Info("request",
 				"method", r.Method,
 				"path", r.URL.Path,
 				"status", rw.code,
-				"duration_ms", time.Since(start).Milliseconds(),
+				"duration_ms", elapsed.Milliseconds(),
 				"requestId", GetRequestID(r.Context()),
 			)
 		})

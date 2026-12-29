@@ -48,7 +48,7 @@ updates:
 
   # E2E tests npm
   - package-ecosystem: npm
-    directory: /tests/e2e
+    directory: /frontend/e2e
     schedule:
       interval: weekly
       day: monday
@@ -67,7 +67,7 @@ updates:
 
   # Docs site pip
   - package-ecosystem: pip
-    directory: /website
+    directory: /docs
     schedule:
       interval: weekly
       day: monday

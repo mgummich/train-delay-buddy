@@ -7,8 +7,8 @@ export default defineConfig({
   test: {
     globals:     true,
     environment: 'jsdom',
-    setupFiles:  ['./src/test/polyfills.ts', './src/test/setup.ts'],
-    exclude:     ['**/node_modules/**', '**/dist/**'],
+    setupFiles:  ['./src/internal/test/polyfills.ts', './src/internal/test/setup.ts'],
+    exclude:     ['**/node_modules/**', '**/dist/**', '**/e2e/**'],
     environmentOptions: {
       jsdom: { url: 'http://localhost' },
     },
@@ -23,8 +23,8 @@ export default defineConfig({
       },
       include: ['src/**/*.{ts,tsx}'],
       exclude: [
-        'src/api/types.gen.ts',  // generated, not tested directly
-        'src/test/**',
+        'src/internal/api/types.gen.ts', // generated, not tested directly
+        'src/internal/test/**',
         'src/**/*.stories.*',
         'src/main.tsx',
         'src/router.tsx',

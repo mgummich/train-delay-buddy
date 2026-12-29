@@ -159,14 +159,19 @@ func (h *AlternativesHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 	task := func() {
 		ctx, cancel := context.WithTimeout(h.serverCtx, h.triggerTimeout)
 		defer cancel()
+		now := time.Now()
+		trainNum, fromID, onTrain := journey.ActiveLegContext(&jobSnapshot, now)
 		result, routeErr := h.engine.Route(ctx, routing.RoutingRequest{
-			TrainNumber:    jobSnapshot.TrainNumber,
-			ToStationID:    jobSnapshot.Destination.ID,
-			ToStationName:  jobSnapshot.Destination.Name,
-			DepartureAfter: time.Now(),
-			Filters:        jobSnapshot.Filters,
-			InstallID:      jobSnapshot.InstallID,
-			AllowRecovery:  jobSnapshot.Summary.Status == journey.StatusFailed,
+			TrainNumber:      trainNum,
+			FromStationID:    fromID,
+			ToStationID:      jobSnapshot.Destination.ID,
+			ToStationName:    jobSnapshot.Destination.Name,
+			DepartureAfter:   now,
+			Filters:          jobSnapshot.Filters,
+			InstallID:        jobSnapshot.InstallID,
+			IAmOnThisTrain:   &onTrain,
+			AllowRecovery:    jobSnapshot.Summary.Status == journey.StatusFailed,
+			FallbackOriginal: &jobSnapshot,
 		})
 		if routeErr != nil {
 			return

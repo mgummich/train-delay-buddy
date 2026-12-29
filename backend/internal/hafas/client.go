@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/verspaetungsbegleiter/backend/internal/config"
+	"github.com/verspaetungsbegleiter/backend/internal/metrics"
 	"github.com/verspaetungsbegleiter/backend/internal/reqid"
 )
 
@@ -173,9 +175,11 @@ func (c *Client) SearchTripByLineName(ctx context.Context, lineName, date string
 		if b, err := c.redis.Get(ctx, cacheKey).Bytes(); err == nil {
 			var trip HAFASTrip
 			if json.Unmarshal(b, &trip) == nil {
+				metrics.CacheRequestsTotal.WithLabelValues("hafas_train", "hit").Inc()
 				return &trip, nil
 			}
 		}
+		metrics.CacheRequestsTotal.WithLabelValues("hafas_train", "miss").Inc()
 	}
 
 	// Detach caller cancellation inside singleflight so one aborted client does not fail
@@ -393,8 +397,24 @@ func (c *Client) GetTrip(ctx context.Context, tripID string) (*HAFASTrip, error)
 	return &resp.Trip, nil
 }
 
+func classifyHAFASPath(path string) string {
+	switch {
+	case strings.HasPrefix(path, "/locations"):
+		return "/locations"
+	case strings.HasPrefix(path, "/journeys"):
+		return "/journeys"
+	case strings.HasPrefix(path, "/trips/"):
+		return "/trips"
+	case strings.HasPrefix(path, "/stops/"):
+		return "/stops/departures"
+	default:
+		return "other"
+	}
+}
+
 func (c *Client) withCB(ctx context.Context, path string, params url.Values, out any) error {
 	if !c.cb.allow() {
+		metrics.HAFASRequestsTotal.WithLabelValues(classifyHAFASPath(path), "circuit_open").Inc()
 		return ErrCircuitOpen
 	}
 	if err := c.get(ctx, path, params, out); err != nil {
@@ -409,6 +429,7 @@ func (c *Client) withCB(ctx context.Context, path string, params url.Values, out
 }
 
 func (c *Client) get(ctx context.Context, path string, params url.Values, out any) error {
+	ep := classifyHAFASPath(path)
 	u := c.baseURL + path
 	if len(params) > 0 {
 		u += "?" + params.Encode()
@@ -422,6 +443,7 @@ func (c *Client) get(ctx context.Context, path string, params url.Values, out an
 		return ctx.Err()
 	}
 
+	start := time.Now()
 	// Single retry on transient upstream 5xx — DB Vendo throttles aggressively.
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {
@@ -434,13 +456,17 @@ func (c *Client) get(ctx context.Context, path string, params url.Values, out an
 		}
 		err := c.doOnce(ctx, u, out)
 		if err == nil {
+			metrics.HAFASRequestDurationSeconds.WithLabelValues(ep).Observe(time.Since(start).Seconds())
+			metrics.HAFASRequestsTotal.WithLabelValues(ep, "success").Inc()
 			return nil
 		}
 		lastErr = err
 		if !errors.Is(err, ErrUpstreamUnavailable) {
-			return err
+			break
 		}
 	}
+	metrics.HAFASRequestDurationSeconds.WithLabelValues(ep).Observe(time.Since(start).Seconds())
+	metrics.HAFASRequestsTotal.WithLabelValues(ep, "error").Inc()
 	return lastErr
 }
 

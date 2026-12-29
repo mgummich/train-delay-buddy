@@ -8,10 +8,11 @@ export default [
   // Global ignores
   {
     ignores: [
-      "src/api/types.gen.ts",
+      "src/internal/api/types.gen.ts",
       "dist/**",
       "node_modules/**",
       "coverage/**",
+      "e2e/**",
     ],
   },
 
@@ -103,8 +104,8 @@ export default [
   {
     files: [
       "src/**/*.test.{ts,tsx}",
-      "src/test/**/*.{ts,tsx}",
-      "src/mocks/**/*.{ts,tsx}",
+      "src/internal/test/**/*.{ts,tsx}",
+      "src/internal/mocks/**/*.{ts,tsx}",
     ],
     languageOptions: {
       globals: {

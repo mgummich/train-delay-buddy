@@ -239,3 +239,137 @@ func TestBFS_MidJourney_DiscardsPastOriginAndFindsUpcomingStopTransfer(t *testin
 		t.Errorf("expected stitched [ICE 123 -> ICE 555] legs, got %+v", alt.Legs)
 	}
 }
+
+func TestBFS_PreservesExplicitFromStationIDAndSupportsFallbackRecovery(t *testing.T) {
+	tBremenDep, _ := time.Parse(time.RFC3339, "2026-06-10T08:00:00Z")
+	tHannoverDep, _ := time.Parse(time.RFC3339, "2026-06-10T10:35:00Z")
+	tNow, _ := time.Parse(time.RFC3339, "2026-06-10T10:25:00Z")
+	tFastDep, _ := time.Parse(time.RFC3339, "2026-06-10T10:31:00Z")
+	tFastArr, _ := time.Parse(time.RFC3339, "2026-06-10T12:40:00Z")
+	tBrokenETA, _ := time.Parse(time.RFC3339, "2026-06-10T13:30:00Z")
+
+	dbOp := &hafas.HAFASOperator{Name: "DB Fernverkehr AG"}
+	// IC 2020 originated in Bremen (8000050) earlier, but the passenger is waiting to board at Hannover (8000152).
+	trip := hafas.HAFASTrip{
+		ID:     "trip-ic-2020",
+		Line:   hafas.HAFASLine{Name: "IC 2020", Operator: dbOp},
+		Origin: hafas.HAFASPlace{ID: "8000050", Name: "Bremen Hbf"},
+		Stopovers: []hafas.HAFASStopover{
+			{Stop: hafas.HAFASPlace{ID: "8000050", Name: "Bremen Hbf"}, PlannedDeparture: &tBremenDep},
+			{Stop: hafas.HAFASPlace{ID: "8000152", Name: "Hannover Hbf"}, PlannedDeparture: &tHannoverDep},
+			{Stop: hafas.HAFASPlace{ID: "8000105", Name: "Frankfurt (Main) Hbf"}, PlannedArrival: &tBrokenETA},
+		},
+	}
+
+	var queriedFrom []string
+	engine := newBFSEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/departures"):
+			json.NewEncoder(w).Encode(hafas.HAFASDeparturesResponse{
+				Departures: []hafas.HAFASDeparture{{TripId: "trip-ic-2020", Line: &hafas.HAFASLine{Name: "IC 2020"}}},
+			})
+		case strings.HasPrefix(r.URL.Path, "/trips/"):
+			json.NewEncoder(w).Encode(struct {
+				Trip hafas.HAFASTrip `json:"trip"`
+			}{Trip: trip})
+		case r.URL.Path == "/journeys":
+			from := r.URL.Query().Get("from")
+			queriedFrom = append(queriedFrom, from)
+			// Simulate IC 2020 cancelled/dropped from /journeys while ICE 77 is available from Hannover.
+			json.NewEncoder(w).Encode(hafas.HAFASJourneysResponse{Journeys: []hafas.HAFASJourney{
+				{Legs: []hafas.HAFASLeg{{
+					Origin:           hafas.HAFASPlace{ID: "8000152", Name: "Hannover Hbf"},
+					Destination:      hafas.HAFASPlace{ID: "8000105", Name: "Frankfurt (Main) Hbf"},
+					PlannedDeparture: &tFastDep, PlannedArrival: &tFastArr,
+					Line: &hafas.HAFASLine{Name: "ICE 77", Operator: dbOp},
+					Stopovers: []hafas.HAFASStopover{
+						{Stop: hafas.HAFASPlace{ID: "8000152", Name: "Hannover Hbf"}, PlannedDeparture: &tFastDep},
+						{Stop: hafas.HAFASPlace{ID: "8000105", Name: "Frankfurt (Main) Hbf"}, PlannedArrival: &tFastArr},
+					},
+				}}},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	onTrain := false
+	result, err := engine.Route(context.Background(), routing.RoutingRequest{
+		TrainNumber:    "IC 2020",
+		FromStationID:  "8000152",
+		ToStationID:    "8000105",
+		ToStationName:  "Frankfurt (Main) Hbf",
+		DepartureAfter: tNow,
+		Filters:        journey.Filters{DBOnly: true, SafetyLevel: journey.SafetyLevelNormal},
+		InstallID:      "test",
+		IAmOnThisTrain: &onTrain,
+	})
+	if err != nil {
+		t.Fatalf("Route error: %v", err)
+	}
+	if len(queriedFrom) == 0 || queriedFrom[0] != "8000152" {
+		t.Fatalf("expected HAFAS search from Hannover (8000152), got %v", queriedFrom)
+	}
+	if len(result.Alternatives) != 1 || result.Alternatives[0].Legs[0].VehicleNumber != "ICE 77" {
+		t.Fatalf("expected ICE 77 alternative from Hannover, got %+v", result.Alternatives)
+	}
+}
+
+func TestBFS_FallbackOriginalWhenCancelledTrainVanishesFromHAFAS(t *testing.T) {
+	tNow, _ := time.Parse(time.RFC3339, "2026-06-10T10:25:00Z")
+	tRecDep, _ := time.Parse(time.RFC3339, "2026-06-10T10:40:00Z")
+	tRecArr, _ := time.Parse(time.RFC3339, "2026-06-10T13:15:00Z")
+	dbOp := &hafas.HAFASOperator{Name: "DB Fernverkehr AG"}
+
+	// HAFAS no longer returns the cancelled train in departure boards or journeys.
+	engine := newBFSEngine(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/departures"):
+			json.NewEncoder(w).Encode(hafas.HAFASDeparturesResponse{})
+		case r.URL.Path == "/journeys":
+			json.NewEncoder(w).Encode(hafas.HAFASJourneysResponse{Journeys: []hafas.HAFASJourney{
+				{Legs: []hafas.HAFASLeg{{
+					Origin:           hafas.HAFASPlace{ID: "8000152", Name: "Hannover Hbf"},
+					Destination:      hafas.HAFASPlace{ID: "8000105", Name: "Frankfurt (Main) Hbf"},
+					PlannedDeparture: &tRecDep, PlannedArrival: &tRecArr,
+					Line: &hafas.HAFASLine{Name: "ICE 881", Operator: dbOp},
+					Stopovers: []hafas.HAFASStopover{
+						{Stop: hafas.HAFASPlace{ID: "8000152", Name: "Hannover Hbf"}, PlannedDeparture: &tRecDep},
+						{Stop: hafas.HAFASPlace{ID: "8000105", Name: "Frankfurt (Main) Hbf"}, PlannedArrival: &tRecArr},
+					},
+				}}},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	fallback := &journey.Journey{
+		ID:          "jrn_broken00000001",
+		TrainNumber: "IC 9999",
+		Destination: journey.StationRef{ID: "8000105", Name: "Frankfurt (Main) Hbf"},
+		Summary: journey.Summary{
+			ETA:    tNow.Add(2 * time.Hour),
+			Status: journey.StatusFailed,
+		},
+	}
+	onTrain := false
+	result, err := engine.Route(context.Background(), routing.RoutingRequest{
+		TrainNumber:      "IC 9999",
+		FromStationID:    "8000152",
+		ToStationID:      "8000105",
+		ToStationName:    "Frankfurt (Main) Hbf",
+		DepartureAfter:   tNow,
+		Filters:          journey.Filters{DBOnly: true, SafetyLevel: journey.SafetyLevelNormal},
+		InstallID:        "test",
+		IAmOnThisTrain:   &onTrain,
+		AllowRecovery:    true,
+		FallbackOriginal: fallback,
+	})
+	if err != nil {
+		t.Fatalf("expected FallbackOriginal recovery to succeed, got error: %v", err)
+	}
+	if len(result.Alternatives) != 1 || result.Alternatives[0].Legs[0].VehicleNumber != "ICE 881" {
+		t.Fatalf("expected ICE 881 recovery alternative, got %+v", result.Alternatives)
+	}
+}
