@@ -3,17 +3,19 @@ package journey
 import (
 	"crypto/rand"
 	"encoding/base32"
-	"strings"
 )
 
-// NewID generates a journey ID matching ^jrn_[0-9a-z]{26}$.
-// Uses 16 random bytes encoded as lowercase base32 (no padding) = 26 chars.
-// base32 alphabet a–z + 2–7 ⊆ [0-9a-z].
+// lowerBase32 encodes directly to lowercase a–z2–7 without padding, avoiding intermediate uppercase allocations.
+var lowerBase32 = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
+
+// NewID generates a journey ID matching ^jrn_[0-9a-z]{26}$ in a single heap allocation.
 func NewID() string {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
 		panic("journey.NewID: crypto/rand unavailable: " + err.Error())
 	}
-	enc := strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(b))
-	return "jrn_" + enc
+	var out [30]byte
+	copy(out[:4], "jrn_")
+	lowerBase32.Encode(out[4:], raw[:])
+	return string(out[:])
 }

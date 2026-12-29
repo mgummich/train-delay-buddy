@@ -51,7 +51,14 @@ func ComputeSummary(legs []Leg, destination StationRef, filters Filters, origina
 // CollectStopsFromLegs builds a deduplicated stop sequence across legs and stamps
 // TransferBufferMinutes onto each transfer station so timeline UIs can render transfer blocks.
 func CollectStopsFromLegs(legs []Leg) []Stop {
-	var stops []Stop
+	totalStops := 0
+	for i := range legs {
+		totalStops += len(legs[i].Stops)
+	}
+	if totalStops == 0 {
+		return []Stop{}
+	}
+	stops := make([]Stop, 0, totalStops)
 	for i, leg := range legs {
 		var transferBuf *int
 		if i+1 < len(legs) {

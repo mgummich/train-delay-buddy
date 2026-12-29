@@ -8,8 +8,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/redis/go-redis/v9"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/verspaetungsbegleiter/backend/internal/hafas"
 	"github.com/verspaetungsbegleiter/backend/internal/journey"
@@ -20,6 +22,7 @@ import (
 type StationsHandler struct {
 	hafas *hafas.Client
 	redis *redis.Client
+	sf    singleflight.Group
 }
 
 func NewStationsHandler(h *hafas.Client, rdb *redis.Client) *StationsHandler {
@@ -30,10 +33,11 @@ type stationsResponse struct {
 	Stations []journey.StationRef `json:"stations"`
 }
 
-// Search proxies GET /v1/stations?q=...&limit=... to the HAFAS sidecar with Redis caching.
+// Search proxies GET /v1/stations?q=...&limit=... to the HAFAS sidecar with Redis caching
+// and singleflight coalescing across concurrent autocomplete requests.
 func (h *StationsHandler) Search(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	if len(q) < 2 {
+	if utf8.RuneCountInString(q) < 2 {
 		problem.Write(w, r, problem.Problem{
 			Type:   "urn:verspbegl:error:malformed-request",
 			Title:  "Malformed Request",
@@ -54,16 +58,37 @@ func (h *StationsHandler) Search(w http.ResponseWriter, r *http.Request) {
 
 	if h.redis != nil {
 		if cached, err := h.redis.Get(r.Context(), cacheKey).Bytes(); err == nil {
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Cache-Control", "public, max-age=300")
-			w.WriteHeader(http.StatusOK)
-			w.Write(cached) // nosemgrep: go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter
+			writeStationsPayload(w, cached)
 			return
 		}
 	}
 
-	results, err := h.hafas.SearchStations(r.Context(), q, limit)
-	if err != nil {
+	ch := h.sf.DoChan(cacheKey, func() (any, error) {
+		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
+		defer cancel()
+		results, fetchErr := h.hafas.SearchStations(sfCtx, q, limit)
+		if fetchErr != nil {
+			return nil, fetchErr
+		}
+		body, marshalErr := json.Marshal(stationsResponse{Stations: hafas.MapStations(results)})
+		if marshalErr != nil {
+			return nil, marshalErr
+		}
+		if h.redis != nil {
+			cacheCtx, cacheCancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cacheCancel()
+			_ = h.redis.Set(cacheCtx, cacheKey, body, 5*time.Minute).Err()
+		}
+		return body, nil
+	})
+
+	var res singleflight.Result
+	select {
+	case <-r.Context().Done():
+		return
+	case res = <-ch:
+	}
+	if res.Err != nil {
 		problem.Write(w, r, problem.Problem{
 			Type:   "urn:verspbegl:error:upstream-unavailable",
 			Title:  "Service Unavailable",
@@ -73,18 +98,12 @@ func (h *StationsHandler) Search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	stations := hafas.MapStations(results)
+	writeStationsPayload(w, res.Val.([]byte))
+}
 
-	body, _ := json.Marshal(stationsResponse{Stations: stations})
-
-	if h.redis != nil {
-		cacheCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		h.redis.Set(cacheCtx, cacheKey, body, 5*time.Minute)
-	}
-
+func writeStationsPayload(w http.ResponseWriter, payload []byte) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	w.WriteHeader(http.StatusOK)
-	w.Write(body) // nosemgrep: go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter
+	_, _ = w.Write(payload) // nosemgrep: go.lang.security.audit.xss.no-direct-write-to-responsewriter.no-direct-write-to-responsewriter
 }

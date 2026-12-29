@@ -17,19 +17,6 @@ import (
 // when the passenger is already aboard a running train.
 const maxMidJourneyTransferStops = 3
 
-var majorHubSet = map[string]bool{
-	"8011160": true, // Berlin Hbf
-	"8002549": true, // Hamburg Hbf
-	"8000105": true, // Frankfurt(Main)Hbf
-	"8000261": true, // München Hbf
-	"8000207": true, // Köln Hbf
-	"8000152": true, // Hannover Hbf
-	"8000096": true, // Stuttgart Hbf
-	"8000080": true, // Dortmund Hbf
-	"8000284": true, // Nürnberg Hbf
-	"8010205": true, // Leipzig Hbf
-}
-
 // BFSEngine computes the passenger's reference journey and boardable faster alternatives,
 // scanning upcoming reachable stopovers when the train is already en route.
 type BFSEngine struct {
@@ -253,7 +240,7 @@ func selectUpcomingTransferStops(stopovers []hafas.HAFASStopover, destID string,
 			continue
 		}
 		item := indexedStopover{index: i, stopover: s}
-		if majorHubSet[s.Stop.ID] {
+		if hafas.IsMajorHub(s.Stop.ID) {
 			hubs = append(hubs, item)
 		} else {
 			others = append(others, item)

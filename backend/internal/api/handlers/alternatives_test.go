@@ -1,6 +1,7 @@
 package handlers_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -95,5 +96,24 @@ func TestAlternatives_Post_Returns202(t *testing.T) {
 	}
 	if body["pollPath"] == nil || body["pollPath"] == "" {
 		t.Error("pollPath must be set")
+	}
+}
+
+func TestAlternatives_Post_InvalidSafetyLevel_Returns422(t *testing.T) {
+	store := newMockStore()
+	j := makeTestJourney("jrn_altstest00000000000004")
+	store.journeys[j.ID] = j
+	h := handlers.NewAlternativesHandler(store, &mockEngine{result: &mockAltsEngineResult}, 30*time.Second, context.Background())
+
+	r := chi.NewRouter()
+	r.Post("/v1/journeys/{id}/alternatives", h.Trigger)
+	req := httptest.NewRequest(http.MethodPost, "/v1/journeys/"+j.ID+"/alternatives",
+		bytes.NewBufferString(`{"filters":{"safetyLevel":"invalid"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	serveRouterResp(t, r, rr, req)
+
+	if rr.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for invalid safetyLevel, got %d: %s", rr.Code, rr.Body.String())
 	}
 }

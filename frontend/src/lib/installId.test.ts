@@ -31,4 +31,28 @@ describe('getInstallId', () => {
     const id = await getInstallId()
     expect(localStorage.getItem('vbb_install_id')).toBe(id)
   })
+
+  it('never throws when both IndexedDB and localStorage throw SecurityError', async () => {
+    const origGet = Storage.prototype.getItem
+    const origSet = Storage.prototype.setItem
+    Storage.prototype.getItem = () => {
+      throw new DOMException('Blocked', 'SecurityError')
+    }
+    Storage.prototype.setItem = () => {
+      throw new DOMException('Blocked', 'SecurityError')
+    }
+    globalThis.indexedDB = {
+      open: () => {
+        throw new DOMException('Blocked', 'SecurityError')
+      },
+    } as unknown as IDBFactory
+
+    try {
+      const id = await getInstallId()
+      expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    } finally {
+      Storage.prototype.getItem = origGet
+      Storage.prototype.setItem = origSet
+    }
+  })
 })

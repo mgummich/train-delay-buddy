@@ -40,3 +40,27 @@ func TestLiveness_ContentType(t *testing.T) {
 		t.Errorf("Content-Type: got %q, want %q", ct, "application/json")
 	}
 }
+
+func TestReadiness_CachesHealthyHAFASProbe(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer srv.Close()
+
+	h := handlers.NewHealthHandler(nil, nil, srv.URL)
+	v := openapitest.New(t)
+
+	for range 3 {
+		rr := httptest.NewRecorder()
+		v.Wrap(http.HandlerFunc(h.Readiness)).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rr.Code)
+		}
+	}
+	if hits != 1 {
+		t.Errorf("expected healthy HAFAS probe cached across burst (1 upstream hit), got %d", hits)
+	}
+}

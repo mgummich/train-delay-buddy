@@ -9,11 +9,15 @@ function isStandalone(): boolean {
 }
 
 function isSnoozed(): boolean {
-  const ts = localStorage.getItem(SNOOZE_KEY)
-  if (!ts) return false
-  const parsed = parseInt(ts, 10)
-  if (isNaN(parsed)) return false
-  return Date.now() - parsed < SNOOZE_DAYS * 24 * 3600 * 1000
+  try {
+    const ts = localStorage.getItem(SNOOZE_KEY)
+    if (!ts) return false
+    const parsed = parseInt(ts, 10)
+    if (Number.isNaN(parsed)) return false
+    return Date.now() - parsed < SNOOZE_DAYS * 24 * 3600 * 1000
+  } catch {
+    return false
+  }
 }
 
 interface InstallBannerProps {
@@ -33,7 +37,11 @@ export function InstallBanner({ forceShow = false }: InstallBannerProps) {
   }, [forceShow])
 
   function dismiss() {
-    localStorage.setItem(SNOOZE_KEY, String(Date.now()))
+    try {
+      localStorage.setItem(SNOOZE_KEY, String(Date.now()))
+    } catch {
+      // Ignore storage access failures in private browsing
+    }
     setShow(false)
   }
 

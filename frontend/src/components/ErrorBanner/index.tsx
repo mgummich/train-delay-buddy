@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next'
+import { formatTime } from '@/lib/datetime'
 
 type ErrorType = 'offline' | 'upstream' | 'overloaded' | 'rate-limit' | 'unknown'
 
@@ -12,9 +13,7 @@ export function ErrorBanner({ type, lastUpdated, onRetry }: ErrorBannerProps) {
   const { t } = useTranslation()
 
   const messages: Record<ErrorType, string> = {
-    offline: lastUpdated
-      ? t('errors.offline', { time: new Date(lastUpdated).toLocaleTimeString('de-DE') })
-      : t('errors.offline', { time: '–' }),
+    offline: t('errors.offline', { time: lastUpdated ? formatTime(lastUpdated) : '–' }),
     upstream: t('errors.upstream'),
     overloaded: t('errors.overloaded'),
     'rate-limit': t('errors.rateLimit'),

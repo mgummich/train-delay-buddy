@@ -408,6 +408,8 @@ export interface components {
       /** @default false */
       isWalkingSegment: boolean
       stops?: components['schemas']['Stop'][]
+      /** @description Opaque HAFAS trip identifier used for live trip polling. */
+      tripId?: string
     }
     Stop: {
       /** @example 8000294 */
@@ -1065,6 +1067,7 @@ export interface operations {
       }
       400: components['responses']['MalformedRequest']
       404: components['responses']['JourneyNotFound']
+      422: components['responses']['ValidationError']
       429: components['responses']['TooManyRequests']
       503: components['responses']['ServiceUnavailable']
     }

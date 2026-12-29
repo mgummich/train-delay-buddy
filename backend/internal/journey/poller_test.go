@@ -1,6 +1,7 @@
 package journey_test
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -179,5 +180,43 @@ func TestApplyTripUpdates_UpdatesDepartureAndPreservesBoardingPlatform(t *testin
 	}
 	if updated[0].Status != journey.LegStatusDelayed {
 		t.Errorf("planned leg with +8m delay should transition to delayed, got %q", updated[0].Status)
+	}
+}
+
+func TestApplyTripUpdates_RoundTripJSONPreservesTripID(t *testing.T) {
+	arr, _ := time.Parse(time.RFC3339, "2026-06-10T17:00:00Z")
+	actualArr, _ := time.Parse(time.RFC3339, "2026-06-10T17:15:00Z")
+	delaySecs := 900
+
+	original := []journey.Leg{{
+		LegID:              "leg_01",
+		TripID:             "1|203415|0|80|10062026",
+		ArrivalTimePlanned: arr,
+		Status:             journey.LegStatusRunning,
+		Stops:              []journey.Stop{{StationID: "8000105", ArrivalTimePlanned: arr}},
+	}}
+
+	// Simulate Postgres legs_json / Valkey AltsRecord JSON persistence round-trip.
+	encoded, err := json.Marshal(original)
+	if err != nil {
+		t.Fatalf("marshal legs: %v", err)
+	}
+	var restored []journey.Leg
+	if err := json.Unmarshal(encoded, &restored); err != nil {
+		t.Fatalf("unmarshal legs: %v", err)
+	}
+	if restored[0].TripID != "1|203415|0|80|10062026" {
+		t.Fatalf("TripID lost across JSON round-trip: got %q", restored[0].TripID)
+	}
+
+	updated, _ := journey.ApplyTripUpdates(restored, map[string]journey.TripUpdate{
+		"1|203415|0|80|10062026": {
+			Stopovers: []journey.StopoverUpdate{
+				{StationID: "8000105", ActualArrival: &actualArr, ArrivalDelaySecs: &delaySecs},
+			},
+		},
+	})
+	if updated[0].DelayMinutes == nil || *updated[0].DelayMinutes != 15 {
+		t.Errorf("DelayMinutes after JSON round-trip = %v, want 15", updated[0].DelayMinutes)
 	}
 }
