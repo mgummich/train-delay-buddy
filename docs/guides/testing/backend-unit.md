@@ -113,7 +113,7 @@ go test -coverprofile=cover.out ./... && go tool cover -html=cover.out
 - name: Coverage check
   run: |
     go tool cover -func=coverage.out | tail -1
-    # fails if < 55%
+    # fails if < 70%
 ```
 
-`-count=1` defeats cache. `-race` mandatory — concurrency bugs at PR time are cheap; in prod, expensive. 55% floor will rise as suite matures.
+`-count=1` defeats cache. `-race` mandatory — concurrency bugs at PR time are cheap; in prod, expensive. CI enforces a 70% total coverage gate alongside PostgreSQL 18.4 and Valkey 9.1 integration tests.

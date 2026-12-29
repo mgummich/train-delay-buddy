@@ -4,14 +4,15 @@ title: CI/CD pipelines
 
 # CI/CD pipelines
 
-Two workflows in `.github/workflows/`:
+Three workflows in `.github/workflows/`:
 
 | Workflow | Trigger | Purpose |
 |----------|---------|---------|
-| `ci.yml` | push/PR to `master` | Build, test, image build |
-| `docs.yml` | push to `master` (`website/**`, `README.md`) | Build Docusaurus, deploy to Pages |
+| `ci.yml` | push/PR to `master` | Docs & examples check, Go `-race` + 70% coverage, Frontend + `<200 KB` budget, Playwright E2E, SAST, Docker image builds |
+| `docs.yml` | push/PR (`docs/**`, `README.md`, `.github/mkdocs.yml`) | Build MkDocs Material site (`--strict`) and deploy to GitHub Pages |
+| `codeql.yml` | push/PR to `master` + weekly schedule | CodeQL Advanced analysis (`actions`, `go`, `javascript-typescript`) |
 
-Both run on `ubuntu-latest`.
+All jobs run on `ubuntu-latest`.
 
 !!! note "Actions are SHA-pinned"
 
@@ -25,45 +26,58 @@ Both run on `ubuntu-latest`.
 
 ## `ci.yml`
 
-Jobs: `backend` + `frontend` + `sast` run in parallel; `docker` and `e2e` wait on them.
+Jobs: `docs` + `backend` + `frontend` + `sast` run in parallel; `e2e` waits on `frontend`, and `docker` waits on `docs`, `backend`, and `frontend`.
+
+### `docs` (`Docs & Examples`)
+
+```yaml
+- checkout@v7.0.1
+- python3 .github/scripts/docs-check.py   # verifies Markdown links + backend/openapi.yaml
+- bash -n examples/*.sh && bash examples/*.sh --dry-run
+```
 
 ### `backend`
 
 ```yaml
-- checkout@v6
-- setup-go@v6 (cache, go.mod-based)
+- services: postgres:18.4-alpine3.23 + valkey:9.1.0-alpine3.23
+- checkout@v7.0.1
+- setup-go@v7.1.0 (cache-dependency-path: backend/go.sum)
 - go mod verify
 - go vet ./...
 - gofmt -l .          # non-empty output = fail
 - go build ./...
 - go test -race -count=1 -timeout=5m -coverprofile=coverage.out ./...
-- coverage check: fail if < 55%
+- coverage check: fail if < 70%
+- setup-go@v7.1.0 (go-version: stable, cache: false)
 - govulncheck ./...
 ```
 
-`-race` adds ~30% runtime but catches concurrency bugs. `-count=1` defeats test cache. `CGO_ENABLED=1` required for the race detector. `govulncheck` scans against the Go vuln DB. `gofmt -l` prints unformatted files and exits 0, so the step tests the output for emptiness — `.husky/pre-commit` gates the same thing locally on staged files.
+`-race` adds ~30% runtime but catches concurrency bugs. `-count=1` defeats test cache. `CGO_ENABLED=1` required for the race detector. `govulncheck` scans against the Go vuln DB using the latest stable Go release. `gofmt -l` prints unformatted files and exits 0, so the step tests the output for emptiness — `.github/hooks/pre-commit` gates the same thing locally on staged files.
 
 ### `frontend`
 
 ```yaml
-- checkout@v6
-- setup-node@v6 (node 22, npm cache)
+- checkout@v7.0.1
+- setup-node@v7.2.0 (node 22, npm cache)
 - npm ci
-- npm run codegen:check     # fails if types.gen.ts is stale
+- npm run codegen:check     # fails if src/internal/api/types.gen.ts is stale
 - npm run lint
 - npm run typecheck
 - npm audit --audit-level=high
 - npm run test -- --reporter=default
+- npx vite build
+- npm run size-limit        # < 200 KB gzipped JS budget
+- upload-artifact@v7 (frontend-dist)
 ```
 
 ### `e2e` (`needs: [frontend]`, `timeout-minutes: 20`)
 
 ```yaml
-- checkout@v6
-- setup-node@v6 (node 22, npm cache for frontend + tests/e2e)
-- npm ci && npm run build (frontend)
-- npm install --no-audit --no-fund (tests/e2e)
-- npm run typecheck (tests/e2e)
+- checkout@v7.0.1
+- setup-node@v7.2.0 (node 22, npm cache for frontend + frontend/e2e)
+- npm ci (frontend) + download-artifact@v8 (frontend-dist)
+- npm ci (frontend/e2e)
+- npm run typecheck (frontend/e2e)
 - npx playwright install --with-deps chromium
 - npx playwright test
 - upload-artifact@v7 (playwright-report + traces, on failure, 7-day retention)
@@ -115,27 +129,36 @@ concurrency:
 
 ## `docs.yml`
 
-Builds `website/` and publishes to `gh-pages` / GitHub Pages.
+Builds `docs/` via MkDocs Material (`.github/mkdocs.yml`) and publishes `site/` to GitHub Pages.
 
 ```yaml
 on:
   push:
     branches: [master]
     paths:
-      - "website/**"
+      - "docs/**"
       - "README.md"
-      - "design_handoff_verspaetungsbegleiter/screenshots/**"
+      - ".github/mkdocs.yml"
+      - ".github/requirements.txt"
+      - ".github/workflows/docs.yml"
+  pull_request:
+    paths:
+      - "docs/**"
+      - "README.md"
+      - ".github/mkdocs.yml"
+      - ".github/requirements.txt"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 ```
 
 ```yaml
-- checkout@v6
-- setup-node@v6 (node 22, npm cache scoped to website/package-lock.json)
-- npm ci (website/)
-- npm run build
-- upload-pages-artifact@v5 (path: website/build)
-- deploy-pages@v5
+- checkout@v7.0.1
+- setup-python@v7.0.0 (python 3.13, pip cache scoped to .github/requirements.txt)
+- pip install -r .github/requirements.txt
+- python3 .github/scripts/docs-check.py
+- mkdocs build --strict -f .github/mkdocs.yml
+- upload-pages-artifact@v5.0.1 (path: site)
+- deploy-pages@v5 (push/workflow_dispatch only)
 ```
 
 ```yaml
@@ -145,20 +168,19 @@ permissions:
   id-token: write   # required by deploy-pages@v5
 ```
 
-**One-time setup:** Settings → Pages → source: **GitHub Actions**. Site lands at `https://mgummich.github.io/train-delay-buddy/`. `baseUrl` in `website/docusaurus.config.ts` matches.
+**One-time setup:** Settings → Pages → source: **GitHub Actions**. Site lands at `https://mgummich.github.io/train-delay-buddy/` (`site_url` in `.github/mkdocs.yml`).
 
 ## Local CI simulation
 
 ```bash
-# Backend
-(cd backend && go mod verify && go vet ./... && test -z "$(gofmt -l .)" && CGO_ENABLED=1 go test -race -count=1 ./...)
+# Full local CI gate (format check, lint, typecheck, Go -race + Vitest, docs-check)
+just check
 
-# Frontend
-(cd frontend && npm ci && npm run codegen:check && npm run lint && npm run typecheck && npm run test)
+# Production Go binary + Vite PWA build + <200 KB gzip budget check
+just build
 
 # E2E
-(cd frontend && npm run build)
-(cd tests/e2e && npm install && npx playwright install chromium && npx playwright test)
+(cd frontend/e2e && npm ci && npx playwright install chromium && npx playwright test)
 
 # Security
 pip install semgrep && semgrep scan --config p/default --config p/security-audit --config p/owasp-top-ten --config p/dockerfile --config p/secrets --error
@@ -166,8 +188,8 @@ pip install semgrep && semgrep scan --config p/default --config p/security-audit
 # Docker
 cp .env.example .env && docker compose config --quiet && docker compose -f docker-compose.yml build
 
-# Docs
-(cd website && npm ci && npm run build)
+# Docs site
+pip install -r .github/requirements.txt && mkdocs build --strict -f .github/mkdocs.yml
 ```
 
 ## Publishing images (optional)

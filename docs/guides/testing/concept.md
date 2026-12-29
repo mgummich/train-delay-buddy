@@ -29,7 +29,7 @@ Tests validate observable behaviour from the outside in. Every layer is automate
 
 **Stack:** Vitest 4.x (jsdom), RTL 16, MSW 2, `@tanstack/react-query` (`retry: false`), `fake-indexeddb/auto`.
 
-**Infrastructure (`frontend/src/test/`):**
+**Infrastructure (`frontend/src/internal/test/`):**
 ```
 setup.ts          — MSW lifecycle, jsdom patches (matchMedia, connection, ResizeObserver)
 render.tsx        — RTL wrapper: QueryClientProvider + MemoryRouter
@@ -45,7 +45,7 @@ polyfills.ts      — Node polyfills
 | Lines / Functions | 80% |
 | Branches | 75% |
 
-Excluded: `src/api/types.gen.ts`, `src/test/**`, `src/main.tsx`, `src/router.tsx`.
+Excluded: `src/internal/api/types.gen.ts`, `src/internal/test/**`, `src/main.tsx`, `src/router.tsx`.
 
 **Patterns:**
 - ✅ Test components via public props + rendered output; `waitFor` / `findBy*` for async; override MSW per test via `server.use(http.get(...))`; prefer `getByRole` / `getByText` over `getByTestId`; seed `QueryClient` cache (`qc.setQueryData`) to skip network round-trips.
@@ -55,13 +55,13 @@ Excluded: `src/api/types.gen.ts`, `src/test/**`, `src/main.tsx`, `src/router.tsx
 
 | Area | Files | Scenarios |
 |------|-------|-----------|
-| API validation | `api/validation.test.ts` | Schema parsing, malformed payloads |
-| DateTime | `lib/datetime.test.ts` | `formatTime`, timezone conversion |
-| IndexedDB | `lib/indexeddb.test.ts` | save/load, offline read |
-| Hooks | `hooks/use*.test.tsx` | Happy/error/polling |
-| Components | `components/*/*.test.tsx` | Render, interactions, edge states |
-| Screens | `screens/*.test.tsx` | Navigation, error, empty states |
-| Stores | `store/stores.test.ts` | State transitions |
+| API validation | `internal/api/validation.test.ts` | Schema parsing, malformed payloads |
+| DateTime | `internal/lib/datetime.test.ts` | `formatTime`, timezone conversion |
+| IndexedDB | `internal/offline/indexeddb.test.ts` | save/load, offline read |
+| Hooks | `{start,alternatives,companion}/use*.test.tsx` | Happy/error/polling |
+| Components | `{start,alternatives,companion,internal/components}/*/*.test.tsx` | Render, interactions, edge states |
+| Screens | `{start,alternatives,companion,settings}/*Screen.test.tsx` | Navigation, error, empty states |
+| Stores | `internal/store/stores.test.ts` | State transitions |
 
 **Gaps:** `SummaryHeader` stale indicator boundary tests at `minutesSince = 0.5` / `2.0`; `useJourney` 90 s polling throttle; `router.tsx` navigation guards (currently excluded from coverage).
 
@@ -69,7 +69,7 @@ Excluded: `src/api/types.gen.ts`, `src/test/**`, `src/main.tsx`, `src/router.tsx
 
 **Stack:** Go `testing`, `net/http/httptest`, `-race` always on, table-driven.
 
-CI does not yet enforce a coverage threshold. Add `-coverprofile=coverage.out`; target 70%.
+CI enforces `-coverprofile=coverage.out` with a **70%** minimum coverage gate across unit and PostgreSQL/Valkey store tests.
 
 **Scope:**
 
@@ -93,7 +93,7 @@ CI does not yet enforce a coverage threshold. Add `-coverprofile=coverage.out`; 
 
 **Stack:** Playwright 1.49+. Backend not required — all API calls mocked via `page.route()`. Vite preview auto-started by `playwright.config.ts`. Projects: Desktop Chrome, Mobile Chrome (Pixel 5), Mobile Safari (iPhone 13, local only).
 
-**Infrastructure (`tests/e2e/`):**
+**Infrastructure (`frontend/e2e/`):**
 ```
 playwright.config.ts     — timeout 50s, retries 2 on CI
 fixtures/test.ts         — base fixture, POM instances
@@ -146,7 +146,7 @@ E2E is a **hard merge gate** (`needs: [frontend]`).
 
 ## Performance
 
-**Stack:** k6, `tests/performance/k6/journey-creation.js`, real backend.
+**Stack:** k6, `examples/k6-journey-load.js`, real backend.
 
 **SLOs:**
 
@@ -164,7 +164,7 @@ E2E is a **hard merge gate** (`needs: [frontend]`).
 **Trigger:** not in CI (needs real HAFAS). Manual against staging:
 
 ```sh
-k6 run --env BASE_URL=http://staging.example.com tests/performance/k6/journey-creation.js
+k6 run --env BASE_URL=http://staging.example.com examples/k6-journey-load.js
 ```
 
 **Gaps:** no alternatives-endpoint test; no soak; no scheduled CI run.
@@ -186,11 +186,12 @@ SAST on every push:
 ```
 push / PR to master
 │
-├── backend  → go mod verify → vet → build → test -race (coverage ≥ 55%) → govulncheck
-├── frontend → npm ci → codegen:check → lint → typecheck → npm audit → vitest run
-├── e2e (needs: frontend) → build → install browsers → typecheck → playwright test (hard gate)
-├── sast → gitleaks → gosec → semgrep
-└── docker (needs: backend, frontend) → compose validate → build images
+├── docs     → docs-check.py → examples/*.sh --dry-run
+├── backend  → go mod verify → vet → gofmt → build → test -race (coverage ≥ 70%) → govulncheck
+├── frontend → npm ci → codegen:check → lint → typecheck → npm audit → vitest → build → size-limit (<200 KB)
+├── e2e (needs: frontend) → download dist → install browsers → typecheck → playwright test (hard gate)
+├── sast     → gitleaks → gosec → semgrep
+└── docker (needs: docs, backend, frontend) → compose validate → build images
 ```
 
 Missing: weekly k6 run against staging.
@@ -205,11 +206,11 @@ Missing: weekly k6 run against staging.
 
 | Factory | Location | Usage |
 |---------|----------|-------|
-| `makeSummary(overrides)` | `tests/e2e/fixtures/mocks.ts` | E2E |
+| `makeSummary(overrides)` | `frontend/e2e/fixtures/mocks.ts` | E2E |
 | `makeAlternative(id)` | same | E2E |
 | `makeJourneyCreateResponse(opts)` | same | E2E |
-| `DEFAULT_SUMMARY`, `DEFAULT_JOURNEY_ID` | `frontend/src/test/msw-handlers.ts` | Unit |
-| `makeSummary(overrides)` | `frontend/src/test/factories.ts` | Unit |
+| `DEFAULT_SUMMARY`, `DEFAULT_JOURNEY_ID` | `frontend/src/internal/test/msw-handlers.ts` | Unit |
+| `makeSummary(overrides)` | `frontend/src/internal/test/factories.ts` | Unit |
 
 **Backend:** inline literals or table-driven; no shared fixtures.
 

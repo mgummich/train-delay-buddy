@@ -116,7 +116,7 @@ Frontend hitting backend on a different origin not in `CORS_ALLOWED_ORIGINS`:
 
 ### `/v1/*` returns 404 from Nginx
 
-`location /v1/` didn't match. Check `nginx/nginx.conf`:
+`location /v1/` didn't match. Check `frontend/nginx.conf`:
 
 ```nginx
 location /v1/ {
@@ -157,7 +157,7 @@ Connected to a read replica by mistake. Verify `DATABASE_URL` → primary.
 cd frontend
 npm run codegen:check   # CI runs this; fails on drift
 npm run codegen
-git add src/api/types.gen.ts ../backend/openapi.yaml
+git add src/internal/api/types.gen.ts ../backend/openapi.yaml
 git commit -m "chore(api): sync generated TypeScript types"
 ```
 

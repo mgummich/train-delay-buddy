@@ -47,7 +47,7 @@ cd backend && go run ./cmd/server
 
 ### Frontend
 
-- API call sites? **Use generated types from `src/api/types.gen.ts`**. Never hand-write shapes.
+- API call sites? **Use generated types from `src/internal/api/types.gen.ts`**. Never hand-write shapes.
 - New screens? Add route to `router.tsx` with a `loader` that prefetches via TanStack Query.
 - New state? Pick the layer: server → TanStack Query; persistent client → Zustand + `persist`; UI ephemeral → local `useState`.
 
@@ -71,7 +71,7 @@ git commit -m "feat(api): add Idempotency-Key support to POST /v1/journeys"
 Types: `feat`, `fix`, `refactor`, `chore`, `docs`, `test`, `perf`, `style`, `build`, `ci`.
 Scopes: `api`, `frontend`, `backend`, `db`, `docker`, `nginx`, `ci`, `docs`.
 
-Pre-commit hook (`.husky/pre-commit`), scoped to what you actually staged:
+Pre-commit hook (`.github/hooks/pre-commit`, enabled by `just setup`), scoped to what you actually staged:
 
 - Any `frontend/` file staged → `lint-staged` (ESLint + Prettier) on staged TS/TSX.
 - Any `backend/**.go` staged → `gofmt -l` on the **staged blob** (`git show :path`), not the worktree file, so a partial `git add -p` is judged on what is being committed.
@@ -93,12 +93,12 @@ Squash. PR title becomes squash subject — make it a good Conventional Commits 
 
 ## 7. Master CI
 
-Push to `master` → docs deploy (`.github/workflows/docs.yml`) → Docusaurus build + Pages publish.
+Push to `master` → docs deploy (`.github/workflows/docs.yml`) → MkDocs Material build + GitHub Pages publish.
 
 ## Code style
 
 - **Go:** `gofmt`, `go vet` — both are hard CI gates; `gofmt -l .` failing fails the build. Narrow interfaces ("accept interfaces, return structs"). No `context.Background()` in handlers — propagate from request.
-- **TypeScript:** ESLint + Prettier per `frontend/.eslintrc.cjs`. No `any`. No `// @ts-ignore` — use `// @ts-expect-error <reason>` if absolutely necessary.
+- **TypeScript:** ESLint + Prettier per `frontend/eslint.config.js` and `frontend/package.json`. No `any`. No `// @ts-ignore` — use `// @ts-expect-error <reason>` if absolutely necessary.
 - **SQL:** lowercase keywords, snake_case columns, trailing commas in column lists.
 
 ## Review checklist
