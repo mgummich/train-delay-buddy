@@ -1,0 +1,101 @@
+site_name: Verspätungs-Begleiter
+site_description: Real-time alternative routing for Deutsche Bahn journeys
+site_url: https://mgummich.github.io/train-delay-buddy/
+repo_url: https://github.com/mgummich/train-delay-buddy
+edit_uri: edit/master/docs/
+docs_dir: ../docs
+site_dir: ../site
+exclude_docs: |
+  explanation/design-handoff/**
+  explanation/design-history/**
+  reference/specs/**
+copyright: 'Copyright © 2026 Verspätungs-Begleiter. Not affiliated with Deutsche Bahn.'
+
+theme:
+  name: material
+  logo: assets/icon.svg
+  favicon: assets/icon.svg
+  palette:
+    - media: "(prefers-color-scheme)"
+      toggle:
+        icon: material/brightness-auto
+        name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Switch to system preference
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.instant
+    - content.code.copy
+    - content.action.edit
+    - toc.follow
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+      toc_depth: "2-4"
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+
+plugins:
+  - search
+
+nav:
+  - Overview: index.md
+  - Tutorials:
+      - Getting Started (Docker): tutorials/getting-started.md
+      - Prerequisites: tutorials/prerequisites.md
+      - Local Development: tutorials/local-development.md
+  - How-To Guides:
+      - App Walkthrough: guides/usage/app-walkthrough.md
+      - PWA Installation: guides/usage/pwa-installation.md
+      - Development Workflow: guides/development/workflow.md
+      - Task Scripts: guides/development/scripts.md
+      - OpenAPI Codegen: guides/development/codegen.md
+      - Testing Concept: guides/testing/concept.md
+      - Backend Tests: guides/testing/backend-unit.md
+      - Frontend Tests: guides/testing/frontend-unit.md
+      - End-to-End Tests: guides/testing/end-to-end.md
+      - Production Deployment: guides/operations/deployment.md
+      - Monitoring & Metrics: guides/operations/monitoring.md
+      - Health Checks: guides/operations/health-checks.md
+      - CI/CD Pipeline: guides/operations/ci-cd.md
+      - Troubleshooting: guides/troubleshooting.md
+  - Reference:
+      - REST API: reference/api/reference.md
+      - API Conventions: reference/api/conventions.md
+      - Environment Variables: reference/configuration/environment-variables.md
+      - Docker Compose: reference/configuration/docker-compose.md
+      - Database Schema: reference/database.md
+  - Explanation:
+      - System Architecture: explanation/architecture.md
+      - Backend Architecture: explanation/backend.md
+      - Frontend Architecture: explanation/frontend.md
+      - Realtime Data Flow: explanation/data-flow.md
+      - Caching Strategy: explanation/caching.md
+      - Security Model: explanation/security-model.md
+  - Architecture Decisions:
+      - ADR Template: adr/0000-template.md
+      - ADR-0001 Core Stack: adr/0001-current-architecture.md

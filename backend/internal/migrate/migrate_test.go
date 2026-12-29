@@ -1,9 +1,12 @@
 package migrate_test
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/verspaetungsbegleiter/backend/internal/migrate"
 )
@@ -27,5 +30,25 @@ func TestListMigrations_OrderedAndFiltered(t *testing.T) {
 	}
 	if files[1] != "002_second.sql" {
 		t.Errorf("second file: got %q, want %q", files[1], "002_second.sql")
+	}
+}
+
+func TestRunMigrations_IdempotentOnLivePostgres(t *testing.T) {
+	dbURL := os.Getenv("TEST_DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping live Postgres migration test")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dbURL)
+	if err != nil {
+		t.Fatalf("pgxpool.New: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	// Running twice verifies schema_migrations tracking and IF NOT EXISTS idempotency.
+	for i := 0; i < 2; i++ {
+		if err := migrate.Run(ctx, pool, "../../migrations"); err != nil {
+			t.Fatalf("migrate.Run pass %d failed: %v", i+1, err)
+		}
 	}
 }

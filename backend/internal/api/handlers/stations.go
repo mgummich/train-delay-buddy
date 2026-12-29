@@ -15,6 +15,7 @@ import (
 
 	"github.com/verspaetungsbegleiter/backend/internal/hafas"
 	"github.com/verspaetungsbegleiter/backend/internal/journey"
+	"github.com/verspaetungsbegleiter/backend/internal/metrics"
 	"github.com/verspaetungsbegleiter/backend/internal/problem"
 )
 
@@ -58,9 +59,11 @@ func (h *StationsHandler) Search(w http.ResponseWriter, r *http.Request) {
 
 	if h.redis != nil {
 		if cached, err := h.redis.Get(r.Context(), cacheKey).Bytes(); err == nil {
+			metrics.CacheRequestsTotal.WithLabelValues("stations", "hit").Inc()
 			writeStationsPayload(w, cached)
 			return
 		}
+		metrics.CacheRequestsTotal.WithLabelValues("stations", "miss").Inc()
 	}
 
 	ch := h.sf.DoChan(cacheKey, func() (any, error) {

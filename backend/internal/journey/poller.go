@@ -191,7 +191,7 @@ func ApplyTripUpdates(legs []Leg, updates map[string]TripUpdate) ([]Leg, bool) {
 	return out, legsChanged
 }
 
-// PollerManager manages one goroutine per active journey plus the shared worker pool.
+// PollerManager manages one goroutine per locally-leased active journey plus the shared worker pool.
 type PollerManager struct {
 	ctx           context.Context
 	store         Store
@@ -199,6 +199,7 @@ type PollerManager struct {
 	recomputeAlts RecomputeAlternativesFn
 	circuitState  CircuitStateFn
 	pool          *WorkerPool
+	leaser        LeaseCoordinator
 	interval      time.Duration
 	ttlHours      int
 	logger        *slog.Logger
@@ -233,7 +234,13 @@ func NewPollerManager(
 	}
 }
 
-// Start launches a poller goroutine for journeyID. Idempotent — noop if already running.
+// WithLeaseCoordinator attaches distributed lease coordination for multi-replica deployments.
+func (pm *PollerManager) WithLeaseCoordinator(lc LeaseCoordinator) *PollerManager {
+	pm.leaser = lc
+	return pm
+}
+
+// Start launches a poller goroutine for journeyID. Idempotent — noop if already running locally.
 func (pm *PollerManager) Start(journeyID string) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
@@ -246,18 +253,118 @@ func (pm *PollerManager) Start(journeyID string) {
 	go pm.loop(ctx, journeyID)
 }
 
-// Stop cancels the poller goroutine for journeyID. Idempotent.
+// Stop cancels the poller goroutine for journeyID and releases its distributed lease if owned.
 func (pm *PollerManager) Stop(journeyID string) {
+	pm.stopInternal(journeyID, true)
+}
+
+func (pm *PollerManager) stopInternal(journeyID string, releaseLease bool) {
 	pm.mu.Lock()
-	defer pm.mu.Unlock()
-	if cancel, ok := pm.cancels[journeyID]; ok {
+	cancel, ok := pm.cancels[journeyID]
+	if ok {
 		cancel()
 		delete(pm.cancels, journeyID)
 		metrics.ActiveJourneys.Dec()
 	}
+	leaser := pm.leaser
+	pm.mu.Unlock()
+
+	if releaseLease && leaser != nil {
+		relCtx, relCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer relCancel()
+		if err := leaser.Release(relCtx, journeyID); err == nil {
+			metrics.PollerLeaseTotal.WithLabelValues("released").Inc()
+		}
+	}
 }
 
-// ActiveCount returns the number of running poller goroutines.
+// Shutdown stops all locally running pollers and releases their distributed leases
+// so peer replicas can adopt active journeys immediately during rolling deployments.
+func (pm *PollerManager) Shutdown(ctx context.Context) {
+	pm.mu.Lock()
+	ids := make([]string, 0, len(pm.cancels))
+	for id, cancel := range pm.cancels {
+		ids = append(ids, id)
+		cancel()
+		delete(pm.cancels, id)
+		metrics.ActiveJourneys.Dec()
+	}
+	leaser := pm.leaser
+	pm.mu.Unlock()
+
+	if leaser == nil {
+		return
+	}
+	for _, id := range ids {
+		if err := leaser.Release(ctx, id); err == nil {
+			metrics.PollerLeaseTotal.WithLabelValues("released").Inc()
+		}
+	}
+}
+
+// StartReconciler periodically scans Postgres for unleased active journeys (e.g. orphaned
+// when a sibling replica crashes or scales down) and adopts them on this instance.
+func (pm *PollerManager) StartReconciler(reconcileInterval time.Duration) {
+	if reconcileInterval <= 0 {
+		reconcileInterval = pm.interval
+	}
+	go func() {
+		ticker := time.NewTicker(reconcileInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-pm.ctx.Done():
+				return
+			case <-ticker.C:
+				pm.ReconcileOnce(pm.ctx)
+			}
+		}
+	}()
+}
+
+// ReconcileOnce claims and starts polling any active journey in Store not currently leased by a peer.
+func (pm *PollerManager) ReconcileOnce(ctx context.Context) int {
+	active, err := pm.store.GetActive(ctx, pm.ttlHours)
+	if err != nil {
+		pm.logger.Warn("poller reconcile GetActive error", "error", err)
+		return 0
+	}
+	adopted := 0
+	for i := range active {
+		if ctx.Err() != nil {
+			break
+		}
+		id := active[i].ID
+		if pm.isRunning(id) {
+			continue
+		}
+		if pm.leaser != nil {
+			ok, err := pm.leaser.Acquire(ctx, id)
+			if err != nil {
+				metrics.PollerLeaseTotal.WithLabelValues("error").Inc()
+				continue
+			}
+			if !ok {
+				metrics.PollerLeaseTotal.WithLabelValues("contended").Inc()
+				continue
+			}
+			metrics.PollerLeaseTotal.WithLabelValues("acquired").Inc()
+		}
+		pm.Start(id)
+		metrics.PollerReconcileAdoptedTotal.Inc()
+		adopted++
+	}
+	return adopted
+}
+
+func (pm *PollerManager) isRunning(journeyID string) bool {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	_, ok := pm.cancels[journeyID]
+	return ok
+}
+
+// ActiveCount returns the number of running poller goroutines on this instance.
 func (pm *PollerManager) ActiveCount() int {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
@@ -265,8 +372,6 @@ func (pm *PollerManager) ActiveCount() int {
 }
 
 func (pm *PollerManager) loop(ctx context.Context, journeyID string) {
-	ticker := time.NewTicker(pm.interval)
-	defer ticker.Stop()
 	// Release cancel func and gauge even when the parent context cancels (bypassing Stop).
 	defer func() {
 		pm.mu.Lock()
@@ -277,6 +382,24 @@ func (pm *PollerManager) loop(ctx context.Context, journeyID string) {
 		}
 		pm.mu.Unlock()
 	}()
+
+	// Claim distributed lease immediately on loop entry so peer reconcilers see ownership
+	// before the first 30s poll interval elapses; yield cleanly if a peer already owns it.
+	if pm.leaser != nil {
+		acquired, err := pm.leaser.Acquire(ctx, journeyID)
+		if err != nil {
+			metrics.PollerLeaseTotal.WithLabelValues("error").Inc()
+			pm.logger.Warn("initial poller lease acquire failed — will retry on tick", "journeyId", journeyID, "error", err)
+		} else if !acquired {
+			metrics.PollerLeaseTotal.WithLabelValues("contended").Inc()
+			return
+		} else {
+			metrics.PollerLeaseTotal.WithLabelValues("acquired").Inc()
+		}
+	}
+
+	ticker := time.NewTicker(pm.interval)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -292,6 +415,22 @@ func (pm *PollerManager) loop(ctx context.Context, journeyID string) {
 
 func (pm *PollerManager) poll(ctx context.Context, journeyID string) {
 	ctx = reqid.Set(ctx, reqid.New())
+
+	if pm.leaser != nil {
+		acquired, err := pm.leaser.Acquire(ctx, journeyID)
+		if err != nil {
+			metrics.PollerLeaseTotal.WithLabelValues("error").Inc()
+			pm.logger.Warn("poller lease renewal error — skipping tick", "journeyId", journeyID, "error", err)
+			return
+		}
+		if !acquired {
+			metrics.PollerLeaseTotal.WithLabelValues("contended").Inc()
+			// Another replica owns this journey; stop our local loop without touching the peer's lease.
+			pm.stopInternal(journeyID, false)
+			return
+		}
+		metrics.PollerLeaseTotal.WithLabelValues("acquired").Inc()
+	}
 
 	j, err := pm.store.Get(ctx, journeyID)
 	if err != nil {

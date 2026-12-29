@@ -1,0 +1,17 @@
+name: Feature Request
+description: Propose a passenger UX, routing, or operational improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Passenger or operator problem
+      description: Describe the real-world travel disruption or operational gap (not just a solution).
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+    validations:
+      required: true

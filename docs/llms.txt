@@ -1,0 +1,42 @@
+# Verspätungs-Begleiter
+
+> Real-time alternative routing companion for delayed Deutsche Bahn rail journeys. Monitors active trips every 30 seconds against a self-hosted HAFAS sidecar, scans upcoming reachable transfer hubs via BFS, and guides passengers through an installable offline-capable React 19 PWA.
+
+## Quick Navigation (Diátaxis)
+
+### Tutorials (Learning-Oriented)
+- [Getting Started with Docker Compose](tutorials/getting-started.md): Boot the full 5-container stack in under 5 minutes.
+- [Prerequisites](tutorials/prerequisites.md): Required runtimes for container and bare-metal workflows.
+- [Local Development Setup](tutorials/local-development.md): Run Go, Vite HMR, PostgreSQL, Valkey, and HAFAS locally.
+
+### How-To Guides (Task-Oriented)
+- [App Walkthrough](guides/usage/app-walkthrough.md): Enter a train, compare alternatives, adopt a route, and monitor transfers.
+- [PWA Installation](guides/usage/pwa-installation.md): Install on iOS and Android home screens with offline fallback.
+- [Development Workflow](guides/development/workflow.md): Branching, formatting, pre-commit hooks, and `just` recipes.
+- [Task Scripts](guides/development/scripts.md): `justfile`, Go, and npm task reference.
+- [OpenAPI Codegen](guides/development/codegen.md): Regenerate TypeScript types from `backend/openapi.yaml`.
+- [Testing Concept](guides/testing/concept.md): Test pyramid across Go `-race`, Vitest + MSW, and Playwright.
+- [Backend Unit & Integration Tests](guides/testing/backend-unit.md): `openapitest`, `RedisPostgresStore`, and lease tests.
+- [Frontend Unit Tests](guides/testing/frontend-unit.md): Component, hook, and offline hydration tests.
+- [End-to-End Tests](guides/testing/end-to-end.md): Mocked and full-stack Docker Playwright suites.
+- [Production Deployment](guides/operations/deployment.md): Reverse-proxy TLS termination, container limits, and rollout.
+- [Monitoring & Metrics](guides/operations/monitoring.md): Prometheus metrics for HTTP, HAFAS, Valkey, and poller leases.
+- [Health Checks](guides/operations/health-checks.md): `/health` liveness and `/readyz` dependency probes.
+- [CI/CD Pipeline](guides/operations/ci-cd.md): GitHub Actions jobs, SAST gates, and bundle size enforcement.
+- [Troubleshooting](guides/troubleshooting.md): Common failure modes and diagnostic commands.
+
+### Reference (Information-Oriented)
+- [REST API Reference](reference/api/reference.md): Endpoints, request/response schemas, and OpenAPI contract (`../backend/openapi.yaml`).
+- [API Conventions](reference/api/conventions.md): RFC 9457 Problem Details, ETags, `X-Install-Id`, and `Idempotency-Key`.
+- [Environment Variables](reference/configuration/environment-variables.md): Complete backend and frontend configuration table.
+- [Docker Compose Reference](reference/configuration/docker-compose.md): Service topology, resource caps, and container hardening.
+- [Database Schema](reference/database.md): PostgreSQL `journeys` table, HOT fillfactor tuning, and migrations.
+
+### Explanation & ADRs (Understanding-Oriented)
+- [System Architecture](explanation/architecture.md): Component boundaries and end-to-end Mermaid data flow.
+- [Backend Architecture](explanation/backend.md): Go packages, BFS routing, worker pool, and distributed poller leases.
+- [Frontend Architecture](explanation/frontend.md): Feature modules, `src/internal/` boundary, TanStack Query + IndexedDB sync.
+- [Realtime Data Flow](explanation/data-flow.md): Lifecycle from `POST /v1/journeys` through 30s ETag polling and adoption.
+- [Caching Strategy](explanation/caching.md): Valkey write-through cache, Lua scripts, and Postgres fallback rehydration.
+- [Security Model](explanation/security-model.md): Threat model, IDOR defense, rate limiting, CSP, and SAST posture.
+- [ADR-0001: Core Architecture](adr/0001-current-architecture.md): HAFAS sidecar, dual-store persistence, and leased polling.

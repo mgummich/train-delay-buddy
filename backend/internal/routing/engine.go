@@ -13,15 +13,16 @@ var ErrTrainNotFound = errors.New("routing: train not found on route")
 
 // RoutingRequest carries all inputs for a routing computation.
 type RoutingRequest struct {
-	TrainNumber    string
-	FromStationID  string // origin of the user's train
-	ToStationID    string // user's destination (HAFAS station ID)
-	ToStationName  string
-	DepartureAfter time.Time
-	Filters        journey.Filters
-	InstallID      string
-	IAmOnThisTrain *bool // nil or true = passenger is aboard; false = not yet boarded
-	AllowRecovery  bool  // keep reachable alternatives even if slower than broken original ETA
+	TrainNumber      string
+	FromStationID    string // origin or active boarding/transfer station of the passenger's leg
+	ToStationID      string // user's destination (HAFAS station ID)
+	ToStationName    string
+	DepartureAfter   time.Time
+	Filters          journey.Filters
+	InstallID        string
+	IAmOnThisTrain   *bool            // nil or true = passenger is aboard; false = not yet boarded
+	AllowRecovery    bool             // keep reachable alternatives even if slower than broken original ETA
+	FallbackOriginal *journey.Journey // persisted baseline journey when a broken train drops out of HAFAS
 }
 
 // RoutingResult holds the user's current journey and the ranked alternatives.

@@ -1,19 +1,19 @@
 import { lazy, Suspense } from 'react'
 import { createBrowserRouter, Navigate } from 'react-router-dom'
-import { FullPageError, ScreenError, CompanionError } from '@/screens/ErrorScreens'
+import { FullPageError, ScreenError, CompanionError } from '@/internal/components/ErrorScreens'
 
-// Route-based code splitting — each screen is its own chunk
+// Route-based code splitting — each feature screen is its own chunk
 const StartScreen = lazy(() =>
-  import('@/screens/StartScreen').then((m) => ({ default: m.StartScreen }))
+  import('@/start/StartScreen').then((m) => ({ default: m.StartScreen }))
 )
 const AlternativesScreen = lazy(() =>
-  import('@/screens/AlternativesScreen').then((m) => ({ default: m.AlternativesScreen }))
+  import('@/alternatives/AlternativesScreen').then((m) => ({ default: m.AlternativesScreen }))
 )
 const CompanionScreen = lazy(() =>
-  import('@/screens/CompanionScreen').then((m) => ({ default: m.CompanionScreen }))
+  import('@/companion/CompanionScreen').then((m) => ({ default: m.CompanionScreen }))
 )
 const SettingsScreen = lazy(() =>
-  import('@/screens/SettingsScreen').then((m) => ({ default: m.SettingsScreen }))
+  import('@/settings/SettingsScreen').then((m) => ({ default: m.SettingsScreen }))
 )
 
 const ScreenFallback = () => <div className="min-h-screen bg-bg-app" />
