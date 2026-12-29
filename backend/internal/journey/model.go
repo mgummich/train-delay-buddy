@@ -144,7 +144,7 @@ type Leg struct {
 	Status                 LegStatus  `json:"status"`
 	IsWalkingSegment       bool       `json:"isWalkingSegment"`
 	Stops                  []Stop     `json:"stops"`
-	TripID                 string     `json:"-"`
+	TripID                 string     `json:"tripId,omitempty"`
 }
 
 // Filters constrains which alternative routes are considered during BFS routing.

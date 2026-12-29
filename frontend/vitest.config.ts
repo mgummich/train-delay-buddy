@@ -39,6 +39,6 @@ export default defineConfig({
     execArgv: ['--disable-warning=ExperimentalWarning'],
   },
   resolve: {
-    alias: { '@': resolve(__dirname, './src') },
+    alias: { '@': resolve(import.meta.dirname, './src') },
   },
 })

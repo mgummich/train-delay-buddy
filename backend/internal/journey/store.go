@@ -74,6 +74,11 @@ func (e journeyCacheEntry) toJourney() *Journey {
 	return &j
 }
 
+// FilterUpdater is implemented by stores capable of persisting in-place filter edits.
+type FilterUpdater interface {
+	UpdateFilters(ctx context.Context, base *Journey, filters Filters) (*Journey, error)
+}
+
 // Store is the persistence interface used by handlers and the poller.
 type Store interface {
 	// Create writes the journey and its initial alternatives (write-through: Postgres then Redis).
@@ -120,9 +125,23 @@ func NewStore(db *pgxpool.Pool, rdb *redis.Client, ttlHours int, writeTimeout ti
 	}
 }
 
-func redisKey(id string) string  { return "journey:" + id }
-func altsKey(id string) string   { return "alts:" + id }
-func idempKey(key string) string { return "idemp:" + key }
+func redisKey(id string) string   { return "journey:" + id }
+func altsKey(id string) string    { return "alts:" + id }
+func altsSeqKey(id string) string { return "alts:seq:" + id }
+func idempKey(key string) string  { return "idemp:" + key }
+
+// writeAltsScript atomically increments the per-journey alternatives ETag counter and
+// writes the AltsRecord payload in a single Redis roundtrip, preventing out-of-order overwrites.
+var writeAltsScript = redis.NewScript(`
+local seq = redis.call('INCR', KEYS[2])
+if seq == 1 and redis.call('EXISTS', KEYS[1]) == 1 then
+  seq = redis.call('INCR', KEYS[2])
+end
+local payload = '{"counter":' .. seq .. ',"items":' .. ARGV[1] .. '}'
+redis.call('SET', KEYS[1], payload, 'EX', ARGV[2])
+redis.call('EXPIRE', KEYS[2], ARGV[2])
+return seq
+`)
 
 // Create writes to Postgres synchronously, then to Redis.
 func (s *RedisPostgresStore) Create(ctx context.Context, j *Journey, alts []Alternative) error {
@@ -171,6 +190,7 @@ func (s *RedisPostgresStore) writeToRedis(ctx context.Context, j *Journey, alts 
 		altsRec := AltsRecord{Counter: 1, Items: alts}
 		aBytes, _ := json.Marshal(altsRec)
 		pipe.Set(ctx, altsKey(j.ID), aBytes, s.ttl)
+		pipe.Set(ctx, altsSeqKey(j.ID), 1, s.ttl)
 	}
 
 	_, err = pipe.Exec(ctx)
@@ -310,13 +330,6 @@ func (s *RedisPostgresStore) UpdateState(ctx context.Context, base *Journey, sum
 	return s.writeToRedis(ctx, &updated, nil)
 }
 
-// TouchFetchedAt updates Summary.DataFetchedAt in Redis without bumping ETag or writing Postgres.
-func (s *RedisPostgresStore) TouchFetchedAt(ctx context.Context, base *Journey, fetchedAt time.Time) error {
-	updated := *base
-	updated.Summary.DataFetchedAt = fetchedAt
-	return s.writeToRedis(ctx, &updated, nil)
-}
-
 // UpdateFilters persists updated journey routing filters to Postgres and Redis.
 func (s *RedisPostgresStore) UpdateFilters(ctx context.Context, base *Journey, filters Filters) (*Journey, error) {
 	filtersJSON, _ := json.Marshal(filters)
@@ -343,19 +356,20 @@ func (s *RedisPostgresStore) UpdateFilters(ctx context.Context, base *Journey, f
 	return &updated, nil
 }
 
-// UpdateAlternatives replaces the alternatives and increments the alts counter.
+// UpdateAlternatives atomically increments the alts sequence counter and writes the new list in one roundtrip.
 func (s *RedisPostgresStore) UpdateAlternatives(ctx context.Context, id string, alts []Alternative) error {
-	raw, err := s.rdb.Get(ctx, altsKey(id)).Bytes()
-	counter := 1
-	if err == nil {
-		var rec AltsRecord
-		if json.Unmarshal(raw, &rec) == nil {
-			counter = rec.Counter + 1
-		}
+	if alts == nil {
+		alts = []Alternative{}
 	}
-	rec := AltsRecord{Counter: counter, Items: alts}
-	b, _ := json.Marshal(rec)
-	return s.rdb.Set(ctx, altsKey(id), b, s.ttl).Err()
+	itemsJSON, err := json.Marshal(alts)
+	if err != nil {
+		return err
+	}
+	ttlSeconds := int(s.ttl.Seconds())
+	if ttlSeconds <= 0 {
+		ttlSeconds = 7200
+	}
+	return writeAltsScript.Run(ctx, s.rdb, []string{altsKey(id), altsSeqKey(id)}, string(itemsJSON), ttlSeconds).Err()
 }
 
 // Terminate marks the journey terminated in Postgres and removes it from Redis.
@@ -374,6 +388,7 @@ func (s *RedisPostgresStore) Terminate(ctx context.Context, id string) error {
 	pipe := s.rdb.Pipeline()
 	pipe.Del(ctx, redisKey(id))
 	pipe.Del(ctx, altsKey(id))
+	pipe.Del(ctx, altsSeqKey(id))
 	if _, err := pipe.Exec(ctx); err != nil {
 		// Redis eviction failed but Postgres is the source of truth — journey is terminated.
 		// Log and continue; next Get will miss Redis and read the terminated row from Postgres.
@@ -432,11 +447,19 @@ func (s *RedisPostgresStore) GetActive(ctx context.Context, ttlHours int) ([]Jou
 	return journeys, rows.Err()
 }
 
-// CountActive returns the number of non-terminated journeys.
+// CountActive returns the number of non-terminated journeys within the configured TTL window.
 func (s *RedisPostgresStore) CountActive(ctx context.Context) (int, error) {
+	ttlHours := int(s.ttl.Hours())
+	if ttlHours <= 0 {
+		ttlHours = 6
+	}
 	var count int
-	err := s.db.QueryRow(ctx,
-		"SELECT COUNT(*) FROM journeys WHERE terminated_at IS NULL").Scan(&count)
+	err := s.db.QueryRow(ctx, `
+		SELECT COUNT(*) FROM journeys
+		WHERE terminated_at IS NULL
+		  AND created_at > now() - $1 * interval '1 hour'`,
+		ttlHours,
+	).Scan(&count)
 	return count, err
 }
 

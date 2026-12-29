@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -314,5 +315,73 @@ func TestGetTrip_ReturnsTrip(t *testing.T) {
 	}
 	if got.ID != "trip-42" {
 		t.Errorf("TripID = %q, want trip-42", got.ID)
+	}
+}
+
+func TestSearchTripByLineName_SingleflightIsolatesCallerCancellation(t *testing.T) {
+	dep, _ := time.Parse(time.RFC3339, "2026-06-14T10:00:00Z")
+	entered := make(chan struct{})
+	var once sync.Once
+
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/departures"):
+			once.Do(func() { close(entered) })
+			time.Sleep(60 * time.Millisecond)
+			json.NewEncoder(w).Encode(hafas.HAFASDeparturesResponse{
+				Departures: []hafas.HAFASDeparture{{
+					TripId: "trip-sf",
+					Line:   &hafas.HAFASLine{Name: "ICE 777"},
+				}},
+			})
+		case strings.HasPrefix(r.URL.Path, "/trips/"):
+			json.NewEncoder(w).Encode(struct {
+				Trip hafas.HAFASTrip `json:"trip"`
+			}{Trip: hafas.HAFASTrip{
+				ID:   "trip-sf",
+				Line: hafas.HAFASLine{Name: "ICE 777"},
+				Stopovers: []hafas.HAFASStopover{
+					{Stop: hafas.HAFASPlace{ID: "8000261"}, PlannedDeparture: &dep},
+				},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	ctxA, cancelA := context.WithCancel(context.Background())
+	defer cancelA()
+	doneA := make(chan error, 1)
+	go func() {
+		_, err := client.SearchTripByLineName(ctxA, "ICE 777", "2026-06-14")
+		doneA <- err
+	}()
+
+	select {
+	case <-entered:
+	case errA := <-doneA:
+		t.Fatalf("caller A exited before handler entered: %v", errA)
+	}
+	// Caller B joins the in-flight singleflight right before Caller A cancels.
+	var (
+		tripB *hafas.HAFASTrip
+		errB  error
+		wg    sync.WaitGroup
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		tripB, errB = client.SearchTripByLineName(context.Background(), "ICE 777", "2026-06-14")
+	}()
+	time.Sleep(5 * time.Millisecond)
+	cancelA()
+	<-doneA
+	wg.Wait()
+
+	if errB != nil {
+		t.Fatalf("caller B must not fail when caller A cancels: %v", errB)
+	}
+	if tripB == nil || tripB.ID != "trip-sf" {
+		t.Fatalf("expected caller B to receive trip-sf, got %+v", tripB)
 	}
 }

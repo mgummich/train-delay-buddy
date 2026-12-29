@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from 'react'
+import { useState, useMemo, useCallback, useRef, useEffect } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
@@ -51,6 +51,13 @@ export function AlternativesScreen() {
   const [isAdopting, setIsAdopting] = useState(false)
   const [adoptError, setAdoptError] = useState<string | null>(null)
   const [selectedAltId, setSelectedAltId] = useState<string | null>(null)
+  const recalcAbortRef = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    return () => {
+      recalcAbortRef.current?.abort()
+    }
+  }, [])
 
   const { data: journeyData } = useJourneyFull(journeyId!)
   const { data: altsData, isLoading, isError } = useJourneyAlternatives(journeyId!)
@@ -79,26 +86,37 @@ export function AlternativesScreen() {
   const runRecalculate = useCallback(
     async (nextFilters: JourneyFilters) => {
       if (!journeyId) return
+      recalcAbortRef.current?.abort()
+      const controller = new AbortController()
+      recalcAbortRef.current = controller
       setIsRecalculating(true)
       try {
-        await triggerAndPollAlternatives(journeyId, nextFilters, qc)
+        await triggerAndPollAlternatives(journeyId, nextFilters, qc, controller.signal)
       } catch {
         // Leave existing alternatives visible on transient recompute errors
       } finally {
-        setIsRecalculating(false)
+        if (recalcAbortRef.current === controller) {
+          setIsRecalculating(false)
+        }
       }
     },
     [journeyId, qc]
   )
 
+  const alternatives = useMemo(() => altsData?.data ?? [], [altsData?.data])
+  const activeSelectedAltId = useMemo(
+    () => (alternatives.some((a) => a.journeyId === selectedAltId) ? selectedAltId : null),
+    [alternatives, selectedAltId]
+  )
+
   const handleConfirmRoute = useCallback(async () => {
-    if (!selectedAltId || !journeyId || isAdopting) return
+    if (!activeSelectedAltId || !journeyId || isAdopting) return
     setIsAdopting(true)
     setAdoptError(null)
     try {
       const { data, response } = await apiClient.POST('/journeys/{id}/adopt', {
         params: { path: { id: journeyId } },
-        body: { alternativeId: selectedAltId },
+        body: { alternativeId: activeSelectedAltId },
       })
       if (response.ok && data) {
         qc.setQueryData(queryKeys.journeyFull(data.journeyId), data)
@@ -113,9 +131,8 @@ export function AlternativesScreen() {
     } finally {
       setIsAdopting(false)
     }
-  }, [selectedAltId, journeyId, isAdopting, qc, setJourney, navigate, t])
+  }, [activeSelectedAltId, journeyId, isAdopting, qc, setJourney, navigate, t])
 
-  const alternatives = altsData?.data ?? []
   const isEmpty = !isLoading && !isError && alternatives.length === 0
 
   return (
@@ -257,7 +274,7 @@ export function AlternativesScreen() {
                   ...(i === 0 ? ['schnellste' as const] : []),
                 ]}
                 recommended={i === 0}
-                selected={alt.journeyId === selectedAltId}
+                selected={alt.journeyId === activeSelectedAltId}
                 onSelect={handleSelectCard}
               />
             ))}
@@ -292,7 +309,7 @@ export function AlternativesScreen() {
         )}
       </div>
 
-      {selectedAltId && (
+      {activeSelectedAltId && (
         <div className="fixed bottom-0 left-0 right-0 p-4 safe-bottom bg-bg-app border-t border-border-subtle">
           {adoptError && (
             <p role="alert" className="text-warn text-[13px] text-center mb-2">

@@ -225,21 +225,31 @@ export function CompanionScreen() {
   const { journeyId } = useParams<{ journeyId: string }>()
   const navigate = useNavigate()
   const { t } = useTranslation()
-  const { clearJourney: clearStore } = useJourneyStore()
+  const { journeyId: activeStoreId, clearJourney: clearStore } = useJourneyStore()
   const [tab, setTab] = useState<'timeline' | 'karte'>('timeline')
   const [finishError, setFinishError] = useState<string | null>(null)
   const currentNodeRef = useRef<HTMLDivElement>(null)
 
-  const { data: journey, isError: journeyError } = useQuery({
+  const {
+    data: journey,
+    isError: journeyError,
+    error: journeyFetchError,
+  } = useQuery({
     ...journeyFullQuery(journeyId!),
     enabled: !!journeyId,
   })
   const { data: liveSummary } = useJourney(journeyId!)
 
   useEffect(() => {
+    const errStatus = (journeyFetchError as { status?: number } | null)?.status
+    if (errStatus === 404 && activeStoreId === journeyId) {
+      // Evict expired journey ID so StartScreen does not render a dead "Resume" loop.
+      clearStore()
+      void clearJourney()
+    }
     // Only navigate away when neither live fetch nor IndexedDB hydration holds the journey.
     if (journeyError && !journey) void navigate('/')
-  }, [journeyError, journey, navigate])
+  }, [journeyError, journeyFetchError, journey, activeStoreId, journeyId, clearStore, navigate])
 
   const rawSummary = journey?.summary
   const fallbackSummary = useMemo(

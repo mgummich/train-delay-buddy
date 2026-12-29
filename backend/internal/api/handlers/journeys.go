@@ -27,6 +27,34 @@ func resolveJourney(r *http.Request, store journey.Store, id string) (*journey.J
 	return store.Get(r.Context(), id)
 }
 
+// normalizeAndValidateFilters applies defaults and validates routing filter fields.
+func normalizeAndValidateFilters(raw *journey.Filters) (journey.Filters, []problem.FieldError) {
+	filters := journey.Filters{DBOnly: true, SafetyLevel: journey.SafetyLevelNormal}
+	if raw == nil {
+		return filters, nil
+	}
+	filters = *raw
+	if filters.SafetyLevel == "" {
+		filters.SafetyLevel = journey.SafetyLevelNormal
+	}
+	var errs []problem.FieldError
+	switch filters.SafetyLevel {
+	case journey.SafetyLevelAggressive, journey.SafetyLevelNormal, journey.SafetyLevelCautious:
+	default:
+		errs = append(errs, problem.FieldError{
+			Field:   "filters.safetyLevel",
+			Message: "must be one of: aggressive, normal, cautious",
+		})
+	}
+	if filters.MaxTransfers != nil && *filters.MaxTransfers < 0 {
+		errs = append(errs, problem.FieldError{
+			Field:   "filters.maxTransfers",
+			Message: "must be >= 0",
+		})
+	}
+	return filters, errs
+}
+
 // JourneysHandler handles POST/GET/DELETE /v1/journeys[/{id}].
 type JourneysHandler struct {
 	store     journey.Store
@@ -100,27 +128,8 @@ func (h *JourneysHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if req.Destination == "" {
 		fieldErrors = append(fieldErrors, problem.FieldError{Field: "destination", Message: "required"})
 	}
-	filters := journey.Filters{DBOnly: true, SafetyLevel: journey.SafetyLevelNormal}
-	if req.Filters != nil {
-		filters = *req.Filters
-		if filters.SafetyLevel == "" {
-			filters.SafetyLevel = journey.SafetyLevelNormal
-		}
-		switch filters.SafetyLevel {
-		case journey.SafetyLevelAggressive, journey.SafetyLevelNormal, journey.SafetyLevelCautious:
-		default:
-			fieldErrors = append(fieldErrors, problem.FieldError{
-				Field:   "filters.safetyLevel",
-				Message: "must be one of: aggressive, normal, cautious",
-			})
-		}
-		if filters.MaxTransfers != nil && *filters.MaxTransfers < 0 {
-			fieldErrors = append(fieldErrors, problem.FieldError{
-				Field:   "filters.maxTransfers",
-				Message: "must be >= 0",
-			})
-		}
-	}
+	filters, filterErrs := normalizeAndValidateFilters(req.Filters)
+	fieldErrors = append(fieldErrors, filterErrs...)
 	if len(fieldErrors) > 0 {
 		problem.Write(w, r, problem.Problem{
 			Type:   "urn:verspbegl:error:validation-error",
@@ -172,8 +181,10 @@ func (h *JourneysHandler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	count, _ := h.store.CountActive(r.Context())
-	if count >= h.maxActive {
+	count, countErr := h.store.CountActive(r.Context())
+	if countErr != nil {
+		slog.WarnContext(r.Context(), "active journey count check failed", "error", countErr)
+	} else if count >= h.maxActive {
 		problem.Write(w, r, problem.Problem{
 			Type:   "urn:verspbegl:error:capacity-exceeded",
 			Title:  "Service Unavailable",
@@ -345,6 +356,13 @@ func (h *JourneysHandler) Adopt(w http.ResponseWriter, r *http.Request) {
 			Title:  "Internal Server Error",
 			Status: http.StatusInternalServerError,
 		})
+		return
+	}
+
+	// Idempotent retry safety: if the target alternative was already promoted by this install, return it.
+	if existing, getErr := h.store.Get(r.Context(), req.AlternativeID); getErr == nil && existing.InstallID == parent.InstallID {
+		w.Header().Set("Location", "/v1/journeys/"+existing.ID)
+		writeJSON(w, http.StatusCreated, existing)
 		return
 	}
 

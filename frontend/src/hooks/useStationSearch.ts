@@ -14,26 +14,29 @@ interface UseStationSearchResult {
 }
 
 /**
- * Searches stations via `GET /stations` with 200 ms debounce and stale-response guard.
- * Queries shorter than 2 characters clear the results immediately without a network call.
+ * Searches stations via `GET /stations` with 200 ms debounce, AbortController cancellation
+ * for superseded requests, and monotonic sequence guard.
  */
 export function useStationSearch(): UseStationSearchResult {
   const [stations, setStations] = useState<Station[]>([])
   const [isLoading, setIsLoading] = useState(false)
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  // seq prevents stale responses from overwriting fresher results
+  const abortRef = useRef<AbortController | null>(null)
   const seqRef = useRef(0)
 
   useEffect(() => {
     return () => {
       if (debounceRef.current) clearTimeout(debounceRef.current)
+      abortRef.current?.abort()
     }
   }, [])
 
   const search = useCallback((query: string) => {
     if (debounceRef.current) clearTimeout(debounceRef.current)
+    abortRef.current?.abort()
 
-    if (!query.trim() || query.trim().length < 2) {
+    const trimmed = query.trim()
+    if (trimmed.length < 2) {
       setStations([])
       setIsLoading(false)
       return
@@ -42,12 +45,27 @@ export function useStationSearch(): UseStationSearchResult {
     const seq = ++seqRef.current
 
     debounceRef.current = setTimeout(() => {
+      const controller = new AbortController()
+      abortRef.current = controller
       setIsLoading(true)
 
       void apiClient
-        .GET('/stations', { params: { query: { q: query } } })
-        .then(({ data }) => {
-          if (seq === seqRef.current && data) setStations(data.stations ?? [])
+        .GET('/stations', {
+          params: { query: { q: trimmed } },
+          signal: controller.signal,
+        })
+        .then(({ data, error }) => {
+          if (seq !== seqRef.current) return
+          if (error) {
+            setStations([])
+            return
+          }
+          if (data) setStations(data.stations ?? [])
+        })
+        .catch(() => {
+          if (seq === seqRef.current && !controller.signal.aborted) {
+            setStations([])
+          }
         })
         .finally(() => {
           if (seq === seqRef.current) setIsLoading(false)
@@ -57,6 +75,8 @@ export function useStationSearch(): UseStationSearchResult {
 
   const clear = useCallback(() => {
     seqRef.current++
+    if (debounceRef.current) clearTimeout(debounceRef.current)
+    abortRef.current?.abort()
     setStations([])
     setIsLoading(false)
   }, [])

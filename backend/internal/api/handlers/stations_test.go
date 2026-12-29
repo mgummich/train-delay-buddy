@@ -27,15 +27,17 @@ func newTestHAFASClient(t *testing.T, h http.HandlerFunc) *hafas.Client {
 
 func TestStations_ShortQuery_Returns400(t *testing.T) {
 	h := handlers.NewStationsHandler(newTestHAFASClient(t, func(w http.ResponseWriter, r *http.Request) {}), nil)
-	req := httptest.NewRequest(http.MethodGet, "/v1/stations?q=x", nil)
-	rr := httptest.NewRecorder()
-	validateResp(t, h.Search, rr, req)
+	for _, q := range []string{"x", "%C3%96"} { // "x" (1 byte) and "Ö" (2 UTF-8 bytes, 1 rune)
+		req := httptest.NewRequest(http.MethodGet, "/v1/stations?q="+q, nil)
+		rr := httptest.NewRecorder()
+		validateResp(t, h.Search, rr, req)
 
-	if rr.Code != http.StatusBadRequest {
-		t.Errorf("expected 400, got %d", rr.Code)
-	}
-	if ct := rr.Header().Get("Content-Type"); ct != "application/problem+json" {
-		t.Errorf("Content-Type: got %q, want application/problem+json", ct)
+		if rr.Code != http.StatusBadRequest {
+			t.Errorf("q=%s: expected 400, got %d", q, rr.Code)
+		}
+		if ct := rr.Header().Get("Content-Type"); ct != "application/problem+json" {
+			t.Errorf("Content-Type: got %q, want application/problem+json", ct)
+		}
 	}
 }
 

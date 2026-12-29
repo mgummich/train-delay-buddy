@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useTheme } from 'next-themes'
 import { SubAppBar } from '@/components/SubAppBar'
 import { Switch } from '@/components/ui/switch'
+import { switchLanguage } from '@/i18n'
 import { useInstallStore, type JourneyFilters } from '@/store/installStore'
 
 const THEME_OPTIONS = [
@@ -37,12 +38,7 @@ export function SettingsScreen() {
   const { filters, setFilters } = useInstallStore()
 
   function handleLanguageChange(code: 'de' | 'en') {
-    void i18n.changeLanguage(code)
-    try {
-      localStorage.setItem('vb-lang', code)
-    } catch {
-      // Ignore storage access errors
-    }
+    void switchLanguage(code)
   }
 
   return (

@@ -41,6 +41,20 @@ var germanyHubs = []string{
 	"8010205", // Leipzig Hbf
 }
 
+var germanyHubSet = func() map[string]struct{} {
+	m := make(map[string]struct{}, len(germanyHubs))
+	for _, id := range germanyHubs {
+		m[id] = struct{}{}
+	}
+	return m
+}()
+
+// IsMajorHub reports whether stationID is one of the primary German intercity rail hubs.
+func IsMajorHub(stationID string) bool {
+	_, ok := germanyHubSet[stationID]
+	return ok
+}
+
 type cbState int
 
 const (
@@ -164,15 +178,23 @@ func (c *Client) SearchTripByLineName(ctx context.Context, lineName, date string
 		}
 	}
 
-	v, err, _ := c.sf.Do(cacheKey, func() (any, error) {
-		if direct, ok := c.trySearchTripDirect(ctx, normalized, date); ok {
-			return direct, nil
-		}
-		return c.findTripByNameAtHubs(ctx, normalized, date)
+	// Detach caller cancellation inside singleflight so one aborted client does not fail
+	// coalesced sibling requests; bound total upstream hub scan lifetime to 60s.
+	ch := c.sf.DoChan(cacheKey, func() (any, error) {
+		sfCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 60*time.Second)
+		defer cancel()
+		return c.findTripByNameAtHubs(sfCtx, normalized, date)
 	})
-	if err != nil {
-		return nil, err
+	var res singleflight.Result
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res = <-ch:
 	}
+	if res.Err != nil {
+		return nil, res.Err
+	}
+	v := res.Val
 
 	trip, _ := v.(*HAFASTrip)
 	if trip != nil && c.redis != nil {
@@ -328,49 +350,6 @@ func (c *Client) findTripByNameAtHubs(ctx context.Context, normalizedLineName, d
 		return nil, err
 	}
 	return &resp.Trip, nil
-}
-
-// trySearchTripDirect queries GET /trips?query=<lineName> directly when supported
-// by the HAFAS sidecar profile, avoiding multi-page hub scans. Falls back silently
-// on 404/501/error so hub scanning remains the universal fallback.
-func (c *Client) trySearchTripDirect(ctx context.Context, normalizedLineName, date string) (*HAFASTrip, bool) {
-	startOfDay, err := time.ParseInLocation("2006-01-02", date, BerlinLoc)
-	if err != nil {
-		return nil, false
-	}
-	endOfDay := startOfDay.AddDate(0, 0, 1)
-
-	params := url.Values{
-		"query":     {normalizedLineName},
-		"fromWhen":  {startOfDay.UTC().Format(time.RFC3339)},
-		"untilWhen": {endOfDay.UTC().Format(time.RFC3339)},
-		"stopovers": {"true"},
-	}
-	var resp HAFASTripsResponse
-	if err := c.get(ctx, "/trips", params, &resp); err != nil || len(resp.Trips) == 0 {
-		return nil, false
-	}
-	candidates := FilterTripsByDate(resp.Trips, date)
-	if len(candidates) == 0 {
-		candidates = resp.Trips
-	}
-	for i := range candidates {
-		t := &candidates[i]
-		if TrainNumberMatches(t.Line.Name, normalizedLineName) {
-			if len(t.Stopovers) > 0 {
-				return t, true
-			}
-			if t.ID != "" {
-				var full struct {
-					Trip HAFASTrip `json:"trip"`
-				}
-				if err := c.get(ctx, "/trips/"+url.PathEscape(t.ID), url.Values{"stopovers": {"true"}, "polyline": {"false"}}, &full); err == nil {
-					return &full.Trip, true
-				}
-			}
-		}
-	}
-	return nil, false
 }
 
 // fetchDepartures fetches the departure board at stopID without going through the

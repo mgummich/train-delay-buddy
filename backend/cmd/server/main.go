@@ -164,7 +164,9 @@ func buildFetchUpdatesFn(h *hafas.Client, c *hafas.Coalescer) journey.FetchTripU
 			tripID := tripID
 			g.Go(func() error {
 				v, err := c.Do(tripID, func() (any, error) {
-					return h.GetTrip(gctx, tripID)
+					fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(gctx), 15*time.Second)
+					defer cancel()
+					return h.GetTrip(fetchCtx, tripID)
 				})
 				if err != nil || v == nil {
 					return nil

@@ -2,8 +2,6 @@ package journey
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"log/slog"
 	"sync"
@@ -75,6 +73,20 @@ func intPtrEqual(a, b *int) bool {
 	return *a == *b
 }
 
+// lookupStopover returns a pointer into stopovers using linear scan for typical trips (≤16 stops)
+// to avoid per-leg map allocations and struct copies on hot 30s poll ticks.
+func lookupStopover(stopovers []StopoverUpdate, stopMap map[string]*StopoverUpdate, stationID string) *StopoverUpdate {
+	if stopMap != nil {
+		return stopMap[stationID]
+	}
+	for i := range stopovers {
+		if stopovers[i].StationID == stationID {
+			return &stopovers[i]
+		}
+	}
+	return nil
+}
+
 // ApplyTripUpdates applies realtime HAFAS data to legs and their intermediate stops.
 // Returns updated legs and whether legs structurally changed (platform or cancellation).
 func ApplyTripUpdates(legs []Leg, updates map[string]TripUpdate) ([]Leg, bool) {
@@ -88,16 +100,19 @@ func ApplyTripUpdates(legs []Leg, updates map[string]TripUpdate) ([]Leg, bool) {
 			continue
 		}
 
-		stopMap := make(map[string]StopoverUpdate, len(trip.Stopovers))
-		for _, s := range trip.Stopovers {
-			stopMap[s.StationID] = s
+		var stopMap map[string]*StopoverUpdate
+		if len(trip.Stopovers) > 16 {
+			stopMap = make(map[string]*StopoverUpdate, len(trip.Stopovers))
+			for k := range trip.Stopovers {
+				stopMap[trip.Stopovers[k].StationID] = &trip.Stopovers[k]
+			}
 		}
 
 		stopsCopy := make([]Stop, len(leg.Stops))
 		copy(stopsCopy, leg.Stops)
 		for sIdx := range stopsCopy {
-			su, found := stopMap[stopsCopy[sIdx].StationID]
-			if !found {
+			su := lookupStopover(trip.Stopovers, stopMap, stopsCopy[sIdx].StationID)
+			if su == nil {
 				continue
 			}
 			if su.ActualArrival != nil {
@@ -123,7 +138,7 @@ func ApplyTripUpdates(legs []Leg, updates map[string]TripUpdate) ([]Leg, bool) {
 
 		// Apply origin stopover updates (boarding time, boarding platform, cancellation).
 		origID := stopsCopy[0].StationID
-		if orig, found := stopMap[origID]; found {
+		if orig := lookupStopover(trip.Stopovers, stopMap, origID); orig != nil {
 			if orig.ActualDeparture != nil {
 				out[i].DepartureTimeActual = orig.ActualDeparture
 			}
@@ -141,7 +156,7 @@ func ApplyTripUpdates(legs []Leg, updates map[string]TripUpdate) ([]Leg, bool) {
 
 		// Apply destination stopover updates (arrival time, delay, arrival platform, cancellation).
 		destID := stopsCopy[len(stopsCopy)-1].StationID
-		if dest, found := stopMap[destID]; found {
+		if dest := lookupStopover(trip.Stopovers, stopMap, destID); dest != nil {
 			if dest.ActualArrival != nil {
 				out[i].ArrivalTimeActual = dest.ActualArrival
 			}
@@ -276,7 +291,7 @@ func (pm *PollerManager) loop(ctx context.Context, journeyID string) {
 }
 
 func (pm *PollerManager) poll(ctx context.Context, journeyID string) {
-	ctx = reqid.Set(ctx, newPollRequestID())
+	ctx = reqid.Set(ctx, reqid.New())
 
 	j, err := pm.store.Get(ctx, journeyID)
 	if err != nil {
@@ -309,12 +324,6 @@ func (pm *PollerManager) poll(ctx context.Context, journeyID string) {
 	newSummary.AlternativeAvailable = j.Summary.AlternativeAvailable
 
 	if !SummaryChanged(j.Summary, newSummary) && !legsChanged {
-		// Refresh DataFetchedAt in cache so freshly opened clients don't see false staleness.
-		if touchStore, ok := pm.store.(interface {
-			TouchFetchedAt(context.Context, *Journey, time.Time) error
-		}); ok {
-			_ = touchStore.TouchFetchedAt(ctx, j, now)
-		}
 		return
 	}
 	newSummary.LastUpdatedAt = now
@@ -354,10 +363,4 @@ func (pm *PollerManager) poll(ctx context.Context, journeyID string) {
 	if pm.circuitState != nil {
 		metrics.HAFASCircuitState.Set(float64(pm.circuitState()))
 	}
-}
-
-func newPollRequestID() string {
-	b := make([]byte, 16)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
 }

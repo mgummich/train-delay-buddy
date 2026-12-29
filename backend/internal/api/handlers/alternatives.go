@@ -135,14 +135,18 @@ func (h *AlternativesHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		} else if body.Filters != nil {
-			next := *body.Filters
-			if next.SafetyLevel == "" {
-				next.SafetyLevel = journey.SafetyLevelNormal
+			validated, filterErrs := normalizeAndValidateFilters(body.Filters)
+			if len(filterErrs) > 0 {
+				problem.Write(w, r, problem.Problem{
+					Type:   "urn:verspbegl:error:validation-error",
+					Title:  "Validation Error",
+					Status: http.StatusUnprocessableEntity,
+					Errors: filterErrs,
+				})
+				return
 			}
-			activeFilters = next
-			if updater, ok := h.store.(interface {
-				UpdateFilters(context.Context, *journey.Journey, journey.Filters) (*journey.Journey, error)
-			}); ok {
+			activeFilters = validated
+			if updater, ok := h.store.(journey.FilterUpdater); ok {
 				if updated, uErr := updater.UpdateFilters(r.Context(), j, activeFilters); uErr == nil && updated != nil {
 					j = updated
 				}
@@ -172,6 +176,12 @@ func (h *AlternativesHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 			alts = []journey.Alternative{}
 		}
 		_ = h.store.UpdateAlternatives(ctx, id, alts)
+		if hasAlts := len(alts) > 0; jobSnapshot.Summary.AlternativeAvailable != hasAlts {
+			nextSummary := jobSnapshot.Summary
+			nextSummary.AlternativeAvailable = hasAlts
+			nextSummary.LastUpdatedAt = time.Now()
+			_ = h.store.UpdateState(ctx, &jobSnapshot, nextSummary, jobSnapshot.Legs, false)
+		}
 	}
 
 	if h.pool != nil {

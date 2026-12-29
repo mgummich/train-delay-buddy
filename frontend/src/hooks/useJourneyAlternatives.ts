@@ -5,55 +5,86 @@ import type { JourneyFilters } from '@/store/installStore'
 
 type AlternativesData = Awaited<ReturnType<typeof fetchAlternatives>>
 
-async function fetchAlternativesWithEtag(journeyId: string) {
+const lastKnownEtags = new Map<string, string>()
+
+async function fetchAlternatives(journeyId: string, signal?: AbortSignal) {
   const { data, error, response } = await apiClient.GET('/journeys/{id}/alternatives', {
     params: { path: { id: journeyId } },
+    ...(signal ? { signal } : {}),
   })
   if (!response.ok) throw apiError(response, error)
-  return { data: data!, etag: response.headers.get('ETag') }
-}
-
-async function fetchAlternatives(journeyId: string) {
-  const res = await fetchAlternativesWithEtag(journeyId)
-  return res.data
+  const etag = response.headers.get('ETag')
+  if (etag) lastKnownEtags.set(journeyId, etag)
+  return data!
 }
 
 /**
  * Triggers asynchronous backend alternative recomputation (passing current filters)
- * and polls GET /journeys/{id}/alternatives until the ETag advances or polling budget expires.
+ * and polls conditionally with If-None-Match until the ETag advances or budget expires.
  */
 export async function triggerAndPollAlternatives(
   journeyId: string,
   filters: JourneyFilters,
-  qc: QueryClient
+  qc: QueryClient,
+  signal?: AbortSignal
 ): Promise<void> {
-  const before = await fetchAlternativesWithEtag(journeyId).catch(() => null)
-  const prevEtag = before?.etag ?? null
+  const prevEtag = lastKnownEtags.get(journeyId) ?? null
 
   const { error, response } = await apiClient.POST('/journeys/{id}/alternatives', {
     params: { path: { id: journeyId } },
     body: { filters },
+    ...(signal ? { signal } : {}),
   })
   if (!response.ok) throw apiError(response, error)
 
-  // Poll up to 4 times (250ms, 500ms, 750ms, 1000ms) for the async worker task to publish a new ETag.
-  for (let attempt = 0; attempt < 4; attempt++) {
-    await new Promise((r) => setTimeout(r, 250 * (attempt + 1)))
-    const next = await fetchAlternativesWithEtag(journeyId).catch(() => null)
-    if (!next) continue
-    qc.setQueryData(queryKeys.journeyAlternatives(journeyId), next.data)
-    if (!prevEtag || !next.etag || next.etag !== prevEtag) {
-      return
+  const delaysMs = [400, 800, 1500, 2500, 4000]
+  for (const delayMs of delaysMs) {
+    if (signal?.aborted) return
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, delayMs)
+      signal?.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(timer)
+          resolve()
+        },
+        { once: true }
+      )
+    })
+    if (signal?.aborted) return
+
+    const headers: Record<string, string> = {}
+    if (prevEtag) headers['If-None-Match'] = prevEtag
+
+    const poll = await apiClient
+      .GET('/journeys/{id}/alternatives', {
+        params: { path: { id: journeyId } },
+        headers,
+        ...(signal ? { signal } : {}),
+      })
+      .catch(() => null)
+
+    if (!poll) continue
+    if (poll.response.status === 304) continue
+    if (poll.response.ok && poll.data) {
+      const nextEtag = poll.response.headers.get('ETag')
+      if (nextEtag) lastKnownEtags.set(journeyId, nextEtag)
+      qc.setQueryData(queryKeys.journeyAlternatives(journeyId), poll.data)
+      if (!prevEtag || !nextEtag || nextEtag !== prevEtag) {
+        return
+      }
     }
   }
-  await qc.invalidateQueries({ queryKey: queryKeys.journeyAlternatives(journeyId) })
+  if (!signal?.aborted) {
+    await qc.invalidateQueries({ queryKey: queryKeys.journeyAlternatives(journeyId) })
+  }
 }
 
 /** Query options for GET /journeys/{id}/alternatives. Exported for use in router loaders. */
 export function journeyAlternativesQuery(journeyId: string): UseQueryOptions<AlternativesData> {
   return {
     queryKey: queryKeys.journeyAlternatives(journeyId),
-    queryFn: () => fetchAlternatives(journeyId),
+    queryFn: ({ signal }) => fetchAlternatives(journeyId, signal),
     staleTime: 0,
     gcTime: 2 * 60_000,
   }
